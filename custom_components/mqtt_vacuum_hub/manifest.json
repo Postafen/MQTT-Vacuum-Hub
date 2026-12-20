@@ -1,0 +1,23 @@
+{
+  "domain": "mqtt_vacuum_hub",
+  "name": "MQTT Vacuum Hub",
+  "codeowners": [
+    "@Postafen"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "mqtt",
+    "http",
+    "frontend",
+    "websocket_api"
+  ],
+  "documentation": "https://github.com/Postafen/MQTT-Vacuum-Hub",
+  "integration_type": "hub",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/Postafen/MQTT-Vacuum-Hub/issues",
+  "mqtt": [
+    "valetudo/+/$homie"
+  ],
+  "requirements": [],
+  "version": "0.1.0"
+}

@@ -1,0 +1,122 @@
+"""Integration tests: MQTT in, websocket out, commands and services back to MQTT."""
+
+import json
+
+import pytest
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_mqtt_message,
+)
+
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import area_registry as ar
+
+from custom_components.mqtt_vacuum_hub.const import DOMAIN
+
+from .conftest import map_payload
+
+pytestmark = pytest.mark.usefixtures("auto_enable_custom_integrations")
+
+BASE = "valetudo/RobotOne"
+
+
+@pytest.fixture
+async def robot_entry(hass: HomeAssistant, mqtt_mock):
+    kitchen = ar.async_get(hass).async_create("Kitchen")
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Example Robot",
+        unique_id=BASE,
+        data={"prefix": "valetudo", "identifier": "RobotOne", "host": None},
+        options={"areas": {"16": kitchen.id}},
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    for topic, payload in {
+        "$name": "Example Robot",
+        "$state": "ready",
+        "$nodes": "BasicControlCapability,MapSegmentationCapability,StatusStateAttribute,MapData",
+        "StatusStateAttribute/status": "docked",
+        "BatteryStateAttribute/level": "87",
+        "MapData/segments": json.dumps({"16": "Kitchen", "17": "Living room"}),
+    }.items():
+        async_fire_mqtt_message(hass, f"{BASE}/{topic}", payload)
+    async_fire_mqtt_message(hass, f"{BASE}/MapData/map-data", map_payload())
+    await hass.async_block_till_done()
+    return entry, kitchen
+
+
+async def test_websocket_subscribe_streams_state(hass, robot_entry, hass_ws_client):
+    entry, kitchen = robot_entry
+    ws = await hass_ws_client(hass)
+
+    await ws.send_json({"id": 1, "type": f"{DOMAIN}/robots"})
+    res = await ws.receive_json()
+    assert res["success"]
+    assert res["result"][0]["entry_id"] == entry.entry_id
+    assert res["result"][0]["area_names"] == {"16": "Kitchen"}
+
+    await ws.send_json({"id": 2, "type": f"{DOMAIN}/subscribe", "entry_id": entry.entry_id})
+    assert (await ws.receive_json())["success"]
+    first = (await ws.receive_json())["event"]
+    assert first["state"]["status"] == "docked"
+    assert first["state"]["battery"] == 87
+    assert len(first["map"]["layers"]) == 4
+
+    async_fire_mqtt_message(hass, f"{BASE}/StatusStateAttribute/status", "cleaning")
+    await hass.async_block_till_done()
+    update = (await ws.receive_json())["event"]
+    assert update["state"]["status"] == "cleaning"
+    assert "map" not in update
+
+
+async def test_websocket_command_publishes(hass, robot_entry, hass_ws_client, mqtt_mock):
+    entry, _ = robot_entry
+    ws = await hass_ws_client(hass)
+    await ws.send_json(
+        {
+            "id": 1,
+            "type": f"{DOMAIN}/command",
+            "entry_id": entry.entry_id,
+            "command": "clean_segments",
+            "params": {"segment_ids": ["17", "16"], "iterations": 2},
+        }
+    )
+    assert (await ws.receive_json())["success"]
+    mqtt_mock.async_publish.assert_called_with(
+        f"{BASE}/MapSegmentationCapability/clean/set",
+        json.dumps({"segment_ids": ["17", "16"], "iterations": 2, "customOrder": True}),
+        1,
+        False,
+    )
+
+    await ws.send_json(
+        {"id": 2, "type": f"{DOMAIN}/command", "entry_id": entry.entry_id, "command": "nope"}
+    )
+    res = await ws.receive_json()
+    assert not res["success"] and res["error"]["code"] == "invalid_command"
+
+
+async def test_clean_area_service(hass, robot_entry, mqtt_mock):
+    _, kitchen = robot_entry
+    await hass.services.async_call(
+        DOMAIN, "clean_area", {"area_id": kitchen.id, "fan_speed": "high"}, blocking=True
+    )
+    calls = [c.args[:2] for c in mqtt_mock.async_publish.call_args_list]
+    assert (f"{BASE}/FanSpeedControlCapability/preset/set", "high") in calls
+    assert calls[-1] == (
+        f"{BASE}/MapSegmentationCapability/clean/set",
+        json.dumps({"segment_ids": ["16"], "iterations": 1, "customOrder": True}),
+    )
+
+    bedroom = ar.async_get(hass).async_create("Bedroom")
+    with pytest.raises(ServiceValidationError):
+        await hass.services.async_call(DOMAIN, "clean_area", {"area_id": bedroom.id}, blocking=True)
+
+
+async def test_unload(hass, robot_entry):
+    entry, _ = robot_entry
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert hass.data[DOMAIN] == {}

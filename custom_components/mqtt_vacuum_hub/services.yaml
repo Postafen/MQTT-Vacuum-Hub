@@ -1,0 +1,51 @@
+clean_area:
+  fields:
+    area_id:
+      required: true
+      selector:
+        area:
+          multiple: true
+    iterations:
+      default: 1
+      selector:
+        number:
+          min: 1
+          max: 3
+          mode: box
+    operation_mode:
+      selector:
+        text:
+    fan_speed:
+      selector:
+        text:
+    water_usage:
+      selector:
+        text:
+
+clean_segments:
+  fields:
+    robot:
+      required: true
+      selector:
+        text:
+    segment_ids:
+      required: true
+      selector:
+        text:
+          multiple: true
+    iterations:
+      default: 1
+      selector:
+        number:
+          min: 1
+          max: 3
+          mode: box
+    operation_mode:
+      selector:
+        text:
+    fan_speed:
+      selector:
+        text:
+    water_usage:
+      selector:
+        text:

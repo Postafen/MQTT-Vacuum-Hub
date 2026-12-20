@@ -1,0 +1,352 @@
+// Draws a Valetudo map on a canvas and turns taps back into rooms or map coordinates.
+
+import type { RobotMap } from "./types";
+
+export interface MapColors {
+  floor: string;
+  wall: string;
+  rooms: string[];
+  selected: string;
+  text: string;
+  labelBg: string;
+  primary: string;
+  path: string;
+  noGo: string;
+  noMop: string;
+  warn: string;
+  robot: string;
+}
+
+export interface Overlay {
+  selected: string[]; // segment ids, in cleaning order
+  labels: Record<string, string>; // segment id -> label
+  zones: [number, number, number, number][]; // cm
+  draftZone: [number, number, number, number] | null;
+  target: [number, number] | null; // cm
+}
+
+interface Row {
+  x0: number;
+  x1: number;
+  seg: string;
+}
+
+const PAD = 4; // pixels of map around the content
+
+export class MapView {
+  private map: RobotMap;
+  private minX = 0;
+  private minY = 0;
+  private w = 1;
+  private h = 1;
+  private rows = new Map<number, Row[]>();
+  private segOrder: string[] = [];
+  scale = 1;
+
+  constructor(map: RobotMap) {
+    this.map = map;
+    let minX = Infinity,
+      minY = Infinity,
+      maxX = -Infinity,
+      maxY = -Infinity;
+    for (const layer of map.layers) {
+      const p = layer.pixels;
+      for (let i = 0; i < p.length; i += 3) {
+        const x = p[i],
+          y = p[i + 1],
+          n = p[i + 2];
+        if (x < minX) minX = x;
+        if (x + n - 1 > maxX) maxX = x + n - 1;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+        if (layer.type === "segment" && layer.segmentId != null) {
+          let list = this.rows.get(y);
+          if (!list) this.rows.set(y, (list = []));
+          list.push({ x0: x, x1: x + n - 1, seg: String(layer.segmentId) });
+        }
+      }
+      if (layer.type === "segment" && layer.segmentId != null) {
+        this.segOrder.push(String(layer.segmentId));
+      }
+    }
+    if (!isFinite(minX)) {
+      minX = minY = 0;
+      maxX = maxY = 1;
+    }
+    this.minX = minX - PAD;
+    this.minY = minY - PAD;
+    this.w = maxX - minX + 1 + PAD * 2;
+    this.h = maxY - minY + 1 + PAD * 2;
+  }
+
+  /** Height/width of the drawn map. */
+  get aspect(): number {
+    return this.h / this.w;
+  }
+
+  get pixelSize(): number {
+    return this.map.pixelSize || 5;
+  }
+
+  draw(canvas: HTMLCanvasElement, cssWidth: number, cssHeight: number, c: MapColors, o: Overlay) {
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.round(cssWidth * dpr);
+    canvas.height = Math.round(cssHeight * dpr);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    this.scale = Math.min(cssWidth / this.w, cssHeight / this.h);
+    const offX = (cssWidth - this.w * this.scale) / 2;
+    const offY = (cssHeight - this.h * this.scale) / 2;
+    this.offX = offX;
+    this.offY = offY;
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cssWidth, cssHeight);
+    ctx.save();
+    ctx.translate(offX, offY);
+    ctx.scale(this.scale, this.scale);
+    ctx.translate(-this.minX, -this.minY);
+
+    const s = 1 / this.scale; // one CSS pixel in map pixels
+    const fill = (pixels: number[], color: string) => {
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      for (let i = 0; i < pixels.length; i += 3) {
+        // a hair wider so rows don't leave hairline gaps
+        ctx.rect(pixels[i], pixels[i + 1], pixels[i + 2] + s * 0.2, 1 + s * 0.2);
+      }
+      ctx.fill();
+    };
+
+    for (const l of this.map.layers) if (l.type === "floor") fill(l.pixels, c.floor);
+    for (const l of this.map.layers) {
+      if (l.type !== "segment" || l.segmentId == null) continue;
+      const id = String(l.segmentId);
+      const sel = o.selected.includes(id);
+      const idx = this.segOrder.indexOf(id);
+      fill(l.pixels, sel ? c.selected : c.rooms[idx % c.rooms.length]);
+    }
+    for (const l of this.map.layers) if (l.type === "wall") fill(l.pixels, c.wall);
+
+    const ps = this.pixelSize;
+    const pts = (p: number[]) => {
+      const out: [number, number][] = [];
+      for (let i = 0; i + 1 < p.length; i += 2) out.push([p[i] / ps, p[i + 1] / ps]);
+      return out;
+    };
+    const poly = (p: number[], stroke: string, fillC: string) => {
+      const q = pts(p);
+      if (q.length < 3) return;
+      ctx.beginPath();
+      q.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      ctx.closePath();
+      ctx.fillStyle = fillC;
+      ctx.fill();
+      ctx.lineWidth = 1.5 * s;
+      ctx.strokeStyle = stroke;
+      ctx.stroke();
+    };
+    const line = (p: number[], stroke: string, width: number, dash: number[] = []) => {
+      const q = pts(p);
+      if (q.length < 2) return;
+      ctx.beginPath();
+      q.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      ctx.setLineDash(dash.map((d) => d * s));
+      ctx.lineWidth = width * s;
+      ctx.strokeStyle = stroke;
+      ctx.lineJoin = "round";
+      ctx.stroke();
+      ctx.setLineDash([]);
+    };
+
+    let robot: { x: number; y: number; angle: number } | null = null;
+    let charger: [number, number] | null = null;
+    for (const e of this.map.entities) {
+      switch (e.type) {
+        case "path":
+          line(e.points, c.path, 1);
+          break;
+        case "predicted_path":
+          line(e.points, c.path, 1, [4, 4]);
+          break;
+        case "no_go_area":
+          poly(e.points, c.noGo, withAlpha(c.noGo, 0.18));
+          break;
+        case "no_mop_area":
+          poly(e.points, c.noMop, withAlpha(c.noMop, 0.18));
+          break;
+        case "active_zone":
+          poly(e.points, c.primary, withAlpha(c.primary, 0.15));
+          break;
+        case "virtual_wall":
+          line(e.points, c.noGo, 2.5);
+          break;
+        case "obstacle": {
+          const [x, y] = pts(e.points)[0] ?? [];
+          if (x != null) {
+            ctx.beginPath();
+            ctx.arc(x, y, 3.5 * s, 0, Math.PI * 2);
+            ctx.fillStyle = c.warn;
+            ctx.fill();
+          }
+          break;
+        }
+        case "charger_location":
+          charger = pts(e.points)[0] ?? null;
+          break;
+        case "robot_position": {
+          const p = pts(e.points)[0];
+          if (p) robot = { x: p[0], y: p[1], angle: e.angle ?? 0 };
+          break;
+        }
+      }
+    }
+
+    // user overlays: zones being set up
+    for (const z of [...o.zones, ...(o.draftZone ? [o.draftZone] : [])]) {
+      const [x1, y1, x2, y2] = z.map((v) => v / ps);
+      ctx.fillStyle = withAlpha(c.primary, 0.18);
+      ctx.fillRect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1));
+      ctx.setLineDash([5 * s, 4 * s]);
+      ctx.lineWidth = 2 * s;
+      ctx.strokeStyle = c.primary;
+      ctx.strokeRect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1));
+      ctx.setLineDash([]);
+    }
+
+    if (charger) {
+      const [x, y] = charger;
+      ctx.beginPath();
+      ctx.roundRect(x - 6 * s, y - 6 * s, 12 * s, 12 * s, 3 * s);
+      ctx.fillStyle = c.labelBg;
+      ctx.fill();
+      ctx.lineWidth = 1.5 * s;
+      ctx.strokeStyle = c.text;
+      ctx.stroke();
+      ctx.beginPath(); // lightning bolt
+      ctx.moveTo(x + 1 * s, y - 4 * s);
+      ctx.lineTo(x - 2.5 * s, y + 0.5 * s);
+      ctx.lineTo(x + 0.5 * s, y + 0.5 * s);
+      ctx.lineTo(x - 1 * s, y + 4 * s);
+      ctx.strokeStyle = c.primary;
+      ctx.stroke();
+    }
+
+    if (robot) {
+      const { x, y, angle } = robot as { x: number; y: number; angle: number };
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(((angle - 90) * Math.PI) / 180);
+      ctx.beginPath();
+      ctx.arc(0, 0, 8 * s, 0, Math.PI * 2);
+      ctx.fillStyle = c.robot;
+      ctx.fill();
+      ctx.lineWidth = 3 * s;
+      ctx.strokeStyle = c.primary;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(3 * s, 0);
+      ctx.lineTo(7 * s, 0);
+      ctx.lineWidth = 2 * s;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    if (o.target) {
+      const [x, y] = [o.target[0] / ps, o.target[1] / ps];
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.arc(x, y - 14 * s, 7 * s, Math.PI * 0.8, Math.PI * 2.2);
+      ctx.closePath();
+      ctx.fillStyle = c.primary;
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(x, y - 14 * s, 2.8 * s, 0, Math.PI * 2);
+      ctx.fillStyle = c.robot;
+      ctx.fill();
+    }
+
+    ctx.restore();
+
+    // room labels in screen space so they stay readable
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    for (const l of this.map.layers) {
+      if (l.type !== "segment" || l.segmentId == null || l.mid[0] == null) continue;
+      const id = String(l.segmentId);
+      const label = o.labels[id] ?? l.name ?? "";
+      const [sx, sy] = this.toScreen(l.mid[0]! + 0.5, l.mid[1]! + 0.5);
+      const order = o.selected.indexOf(id);
+      if (label) {
+        ctx.font = "500 12px Roboto, system-ui, sans-serif";
+        const tw = ctx.measureText(label).width;
+        ctx.fillStyle = c.labelBg;
+        ctx.beginPath();
+        ctx.roundRect(sx - tw / 2 - 6, sy - 10, tw + 12, 20, 10);
+        ctx.fill();
+        ctx.fillStyle = c.text;
+        ctx.fillText(label, sx, sy + 0.5);
+      }
+      if (order >= 0) {
+        const bx = sx + (label ? ctx.measureText(label).width / 2 + 12 : 0);
+        ctx.beginPath();
+        ctx.arc(bx, sy - 10, 10, 0, Math.PI * 2);
+        ctx.fillStyle = c.primary;
+        ctx.fill();
+        ctx.fillStyle = c.robot;
+        ctx.font = "700 11px Roboto, sans-serif";
+        ctx.fillText(String(order + 1), bx, sy - 9.5);
+      }
+    }
+  }
+
+  private offX = 0;
+  private offY = 0;
+
+  toScreen(px: number, py: number): [number, number] {
+    return [this.offX + (px - this.minX) * this.scale, this.offY + (py - this.minY) * this.scale];
+  }
+
+  /** Screen (CSS px inside the canvas) -> map pixel. */
+  toPixel(sx: number, sy: number): [number, number] {
+    return [(sx - this.offX) / this.scale + this.minX, (sy - this.offY) / this.scale + this.minY];
+  }
+
+  /** Screen -> centimetres, what Valetudo commands use. */
+  toCm(sx: number, sy: number): [number, number] {
+    const [px, py] = this.toPixel(sx, sy);
+    return [Math.round(px * this.pixelSize), Math.round(py * this.pixelSize)];
+  }
+
+  segmentAt(sx: number, sy: number): string | null {
+    const [px, py] = this.toPixel(sx, sy);
+    const y = Math.floor(py);
+    const x = Math.floor(px);
+    // allow a couple of pixels of slack so taps near a wall still hit the room
+    for (const dy of [0, -1, 1, -2, 2]) {
+      const row = this.rows.get(y + dy);
+      if (!row) continue;
+      for (const dx of [0, -1, 1, -2, 2]) {
+        const hit = row.find((r) => x + dx >= r.x0 && x + dx <= r.x1);
+        if (hit) return hit.seg;
+      }
+    }
+    return null;
+  }
+}
+
+export function withAlpha(color: string, alpha: number): string {
+  const c = color.trim();
+  if (c.startsWith("#")) {
+    let hex = c.slice(1);
+    if (hex.length === 3) hex = hex.split("").map((h) => h + h).join("");
+    const n = parseInt(hex.slice(0, 6), 16);
+    return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
+  }
+  const m = c.match(/rgba?\(([^)]+)\)/);
+  if (m) {
+    const [r, g, b] = m[1].split(",").map((v) => v.trim());
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
+  return c;
+}

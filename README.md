@@ -1,0 +1,68 @@
+# MQTT Vacuum Hub
+
+A Home Assistant integration and dashboard cards for robot vacuums running [Valetudo](https://valetudo.cloud). This is an independent project and is not affiliated with or endorsed by the Valetudo project.
+
+- **Live map card**: tap rooms to clean them in the order you tap. Also zone cleaning and "go to".
+- **One tap to clean**: pick Vacuum, Mop or Both and press Start. Suction, water and passes are tucked under Options.
+- **Rooms linked to your Home Assistant areas**: clean an area from automations or voice with `mqtt_vacuum_hub.clean_area`, and the map shows your area names.
+- **Follows your Home Assistant theme**, light or dark.
+- **Shows only what your robot supports**, so different models just get a shorter list of controls.
+
+Coming next: cleaning schedules with presence detection and notifications, camera view with manual driving, and dock controls that are only available through Valetudo's web API.
+
+## Requirements
+
+- Home Assistant 2024.8 or newer, with the MQTT integration set up.
+- A robot running Valetudo, connected to the same MQTT broker.
+
+## Install
+
+1. In HACS, open the menu › **Custom repositories**, add `https://github.com/Postafen/MQTT-Vacuum-Hub` with type **Integration**.
+2. Install **MQTT Vacuum Hub** and restart Home Assistant.
+3. Go to **Settings › Devices & services**. Robots on the default `valetudo` prefix are found automatically; otherwise choose **Add integration › MQTT Vacuum Hub**.
+4. Optionally enter the robot's IP address (needed for features that MQTT doesn't offer), then link each room on the map to a Home Assistant area.
+
+The cards are loaded automatically. You don't need to add a dashboard resource.
+
+## Vacuum card
+
+```yaml
+type: custom:mqtt-vacuum-card
+robot: <config entry id>   # optional; picked in the visual editor. Defaults to the first robot.
+title: Downstairs           # optional
+```
+
+## Actions
+
+| Action | What it does |
+| --- | --- |
+| `mqtt_vacuum_hub.clean_area` | Cleans the rooms linked to one or more areas, with whichever robots have them on their map. Optional `iterations`, `operation_mode`, `fan_speed`, `water_usage`. |
+| `mqtt_vacuum_hub.clean_segments` | Cleans rooms on one robot by room ID. |
+
+Example:
+
+```yaml
+action: mqtt_vacuum_hub.clean_area
+data:
+  area_id: kitchen
+  operation_mode: mop
+```
+
+## How it talks to the robot
+
+Everything that Valetudo publishes over MQTT is used directly: status, map, rooms, presets, consumables and commands. Some features (mop washing and drying, manual driving, renaming rooms) are only in Valetudo's REST API, so they need the robot's address and are only shown when the robot supports them.
+
+## Development
+
+```bash
+cd frontend
+npm install
+npm run build     # writes custom_components/mqtt_vacuum_hub/frontend/mqtt-vacuum-hub.js
+
+pip install pytest-homeassistant-custom-component
+pytest
+```
+
+## Licence
+
+MIT

@@ -1,0 +1,136 @@
+"""One robot: listens to its MQTT topics and sends commands."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from typing import Any
+
+import aiohttp
+
+from homeassistant.components import mqtt
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+
+from .const import CONF_AREAS, CONF_HOST, CONF_IDENTIFIER, CONF_PREFIX
+from .valetudo import CHANGED_MAP, CommandError, RobotState, build_command
+
+_LOGGER = logging.getLogger(__name__)
+
+Listener = Callable[[set[str]], None]
+
+
+class Robot:
+    """Live state of one Valetudo robot plus a way to command it."""
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+        self.hass = hass
+        self.entry = entry
+        self.prefix: str = entry.data[CONF_PREFIX]
+        self.identifier: str = entry.data[CONF_IDENTIFIER]
+        self.host: str | None = entry.data.get(CONF_HOST) or None
+        self.state = RobotState()
+        self._listeners: list[Listener] = []
+        self._unsub: Callable[[], None] | None = None
+
+    @property
+    def entry_id(self) -> str:
+        return self.entry.entry_id
+
+    @property
+    def base_topic(self) -> str:
+        return f"{self.prefix}/{self.identifier}"
+
+    @property
+    def name(self) -> str:
+        return self.entry.title or self.state.name or self.identifier
+
+    @property
+    def areas(self) -> dict[str, str]:
+        """segment_id -> area_id, as linked during setup."""
+        return dict(self.entry.options.get(CONF_AREAS, {}))
+
+    async def async_start(self) -> None:
+        self._unsub = await mqtt.async_subscribe(
+            self.hass, f"{self.base_topic}/#", self._on_message, qos=0, encoding=None
+        )
+
+    @callback
+    def async_stop(self) -> None:
+        if self._unsub:
+            self._unsub()
+            self._unsub = None
+
+    @callback
+    def _on_message(self, msg: mqtt.ReceiveMessage) -> None:
+        sub = msg.topic[len(self.base_topic) + 1 :]
+        payload = msg.payload if isinstance(msg.payload, bytes) else str(msg.payload).encode()
+        try:
+            changed = self.state.handle_message(sub, payload)
+        except Exception:  # noqa: BLE001 - never let one bad message kill the subscription
+            _LOGGER.exception("Could not handle %s", msg.topic)
+            return
+        if CHANGED_MAP in changed and self.state.map_error:
+            _LOGGER.warning("Map from %s could not be read: %s", self.name, self.state.map_error)
+        if changed:
+            for listener in list(self._listeners):
+                listener(changed)
+
+    @callback
+    def add_listener(self, listener: Listener) -> Callable[[], None]:
+        self._listeners.append(listener)
+
+        @callback
+        def remove() -> None:
+            if listener in self._listeners:
+                self._listeners.remove(listener)
+
+        return remove
+
+    async def async_command(self, command: str, params: dict[str, Any]) -> None:
+        for subtopic, payload in build_command(self.state, command, params):
+            await mqtt.async_publish(
+                self.hass, f"{self.base_topic}/{subtopic}", payload, qos=1, retain=False
+            )
+
+    async def async_clean_areas(self, area_ids: list[str], params: dict[str, Any]) -> bool:
+        """Clean the segments linked to these areas. Returns False if none matched."""
+        wanted = set(area_ids)
+        segs = [seg for seg, area in self.areas.items() if area in wanted]
+        if not segs:
+            return False
+        await self.async_command("clean_segments", {**params, "segment_ids": segs})
+        return True
+
+    def info(self) -> dict[str, Any]:
+        """Static info for the card: names, links and area names."""
+        registry = ar.async_get(self.hass)
+        area_names = {}
+        for seg, area_id in self.areas.items():
+            area = registry.async_get_area(area_id)
+            if area:
+                area_names[seg] = area.name
+        return {
+            "entry_id": self.entry_id,
+            "name": self.name,
+            "identifier": self.identifier,
+            "has_rest": self.host is not None,
+            "areas": self.areas,
+            "area_names": area_names,
+        }
+
+    async def async_rest(self, method: str, path: str, json: Any = None) -> Any:
+        """Call Valetudo's REST API on the robot (for features MQTT lacks)."""
+        if not self.host:
+            raise CommandError("This robot has no address set, so this feature is unavailable")
+        session = async_get_clientsession(self.hass)
+        url = f"http://{self.host}/api/v2/{path.lstrip('/')}"
+        async with session.request(
+            method, url, json=json, timeout=aiohttp.ClientTimeout(total=10)
+        ) as resp:
+            resp.raise_for_status()
+            if resp.content_type == "application/json":
+                return await resp.json()
+            return await resp.text()

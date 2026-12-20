@@ -1,0 +1,1016 @@
+import { LitElement, html, css, nothing, type PropertyValues, type TemplateResult } from "lit";
+import { MapView, withAlpha, type MapColors } from "./map";
+import { dockLabel, formatMinutes, presetLabel, statusLabel } from "./labels";
+import type { Hass, RobotInfo, RobotMap, RobotSummary, SubscribeEvent, VacuumCardConfig } from "./types";
+
+type Mode = "rooms" | "zone" | "goto";
+type Panel = "main" | "more";
+
+const OP = "OperationModeControlCapability";
+const FAN = "FanSpeedControlCapability";
+const WATER = "WaterUsageControlCapability";
+const QUICK_MODES = ["vacuum", "mop", "vacuum_and_mop"];
+const RUNNING = ["cleaning", "moving", "returning"];
+
+export class MqttVacuumCard extends LitElement {
+  static properties = {
+    hass: { attribute: false },
+    _config: { state: true },
+    _info: { state: true },
+    _state: { state: true },
+    _map: { state: true },
+    _error: { state: true },
+    _mode: { state: true },
+    _selected: { state: true },
+    _zones: { state: true },
+    _draft: { state: true },
+    _target: { state: true },
+    _op: { state: true },
+    _fan: { state: true },
+    _water: { state: true },
+    _iterations: { state: true },
+    _thenMop: { state: true },
+    _optionsOpen: { state: true },
+    _panel: { state: true },
+  };
+
+  hass?: Hass;
+  private _config?: VacuumCardConfig;
+  private _info?: RobotInfo;
+  private _state?: RobotSummary;
+  private _map?: RobotMap | null;
+  private _error?: string;
+  private _mode: Mode = "rooms";
+  private _selected: string[] = [];
+  private _zones: [number, number, number, number][] = [];
+  private _draft: [number, number, number, number] | null = null;
+  private _target: [number, number] | null = null;
+  private _op?: string;
+  private _fan?: string;
+  private _water?: string;
+  private _iterations = 1;
+  private _thenMop = false;
+  private _optionsOpen = false;
+  private _panel: Panel = "main";
+
+  private _unsub?: Promise<() => void>;
+  private _subscribedTo?: string;
+  private _view?: MapView;
+  private _resize?: ResizeObserver;
+  private _pointer: { id: number; x: number; y: number; moved: boolean } | null = null;
+
+  static getConfigElement() {
+    return document.createElement("mqtt-vacuum-card-editor");
+  }
+
+  static getStubConfig() {
+    return { type: "custom:mqtt-vacuum-card" };
+  }
+
+  setConfig(config: VacuumCardConfig) {
+    this._config = { ...config };
+    if (this._subscribedTo && config.robot && config.robot !== this._subscribedTo) this._unsubscribe();
+  }
+
+  getCardSize() {
+    return 9;
+  }
+
+  getGridOptions() {
+    return { columns: 12, min_columns: 6, rows: "auto" };
+  }
+
+  connectedCallback() {
+    super.connectedCallback();
+    this._subscribe();
+  }
+
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    this._unsubscribe();
+    this._resize?.disconnect();
+    this._resize = undefined;
+  }
+
+  protected updated(changed: PropertyValues) {
+    if (changed.has("hass")) this._subscribe();
+    if (changed.has("_map")) this._view = this._map ? new MapView(this._map) : undefined;
+    this._drawMap();
+    const wrap = this.renderRoot.querySelector(".map-wrap");
+    if (wrap && !this._resize) {
+      this._resize = new ResizeObserver(() => this._drawMap());
+      this._resize.observe(wrap);
+    }
+  }
+
+  // ------------------------------------------------------------ data
+
+  private async _subscribe() {
+    if (!this.hass || !this._config || this._unsub || !this.isConnected) return;
+    let entryId = this._config.robot;
+    if (!entryId) {
+      try {
+        const robots = await this.hass.callWS<RobotInfo[]>({ type: "mqtt_vacuum_hub/robots" });
+        entryId = robots[0]?.entry_id;
+      } catch (e) {
+        this._error = "The MQTT Vacuum Hub integration isn't set up yet.";
+        return;
+      }
+      if (!entryId) {
+        this._error = "No robots set up yet. Add one under Settings › Devices & services.";
+        return;
+      }
+    }
+    if (this._unsub) return;
+    this._subscribedTo = entryId;
+    this._unsub = this.hass.connection.subscribeMessage<SubscribeEvent>((ev) => this._onEvent(ev), {
+      type: "mqtt_vacuum_hub/subscribe",
+      entry_id: entryId,
+    });
+    this._unsub.catch((err) => {
+      this._error = err?.message ?? "Robot not found";
+      this._unsub = undefined;
+    });
+  }
+
+  private _unsubscribe() {
+    this._unsub?.then((u) => u()).catch(() => undefined);
+    this._unsub = undefined;
+    this._subscribedTo = undefined;
+  }
+
+  private _onEvent(ev: SubscribeEvent) {
+    if (ev.removed) {
+      this._error = "This robot was removed.";
+      return;
+    }
+    this._error = undefined;
+    if (ev.info) this._info = ev.info;
+    if (ev.map !== undefined) this._map = ev.map;
+    if (ev.state) {
+      const first = !this._state;
+      this._state = ev.state;
+      if (first) {
+        const p = ev.state.presets;
+        const op = p[OP]?.value ?? undefined;
+        this._thenMop = op === "vacuum_then_mop";
+        this._op = op === "vacuum_then_mop" ? "vacuum_and_mop" : op;
+        this._fan = p[FAN]?.value ?? undefined;
+        this._water = p[WATER]?.value ?? undefined;
+      }
+    }
+  }
+
+  private async _send(command: string, params: Record<string, unknown> = {}) {
+    if (!this.hass || !this._info) return;
+    try {
+      await this.hass.callWS({
+        type: "mqtt_vacuum_hub/command",
+        entry_id: this._info.entry_id,
+        command,
+        params,
+      });
+    } catch (err: any) {
+      this.dispatchEvent(
+        new CustomEvent("hass-notification", {
+          detail: { message: `Robot: ${err?.message ?? err}` },
+          bubbles: true,
+          composed: true,
+        })
+      );
+    }
+  }
+
+  // ------------------------------------------------------------ helpers
+
+  private _has(cap: string) {
+    return this._state?.capabilities.includes(cap) ?? false;
+  }
+
+  private _roomName(id: string) {
+    return this._info?.area_names[id] ?? this._state?.segments[id] ?? `Room ${id}`;
+  }
+
+  private get _running() {
+    return RUNNING.includes(this._state?.status ?? "");
+  }
+
+  private _cleanParams() {
+    const p: Record<string, unknown> = { iterations: this._iterations };
+    if (this._op) p.operation_mode = this._op === "vacuum_and_mop" && this._thenMop ? "vacuum_then_mop" : this._op;
+    if (this._fan) p.fan_speed = this._fan;
+    if (this._water && this._op !== "vacuum") p.water_usage = this._water;
+    return p;
+  }
+
+  private async _start() {
+    const st = this._state?.status;
+    if (this._running && st !== "returning") return this._send("operation", { operation: "PAUSE" });
+    if (st === "paused") return this._send("operation", { operation: "START" });
+    if (this._mode === "goto") {
+      if (!this._target) return;
+      await this._send("go_to", { x: this._target[0], y: this._target[1] });
+      this._target = null;
+      return;
+    }
+    if (this._mode === "zone") {
+      if (!this._zones.length) return;
+      await this._send("clean_zones", { zones: this._zones, ...this._cleanParams() });
+      this._zones = [];
+      return;
+    }
+    if (this._selected.length) {
+      await this._send("clean_segments", {
+        segment_ids: this._selected,
+        custom_order: true,
+        ...this._cleanParams(),
+      });
+      this._selected = [];
+      return;
+    }
+    // whole home: set presets, then start
+    const p = this._cleanParams();
+    if (p.operation_mode) await this._send("set_preset", { capability: OP, value: p.operation_mode });
+    if (p.fan_speed) await this._send("set_preset", { capability: FAN, value: p.fan_speed });
+    if (p.water_usage) await this._send("set_preset", { capability: WATER, value: p.water_usage });
+    await this._send("operation", { operation: "START" });
+  }
+
+  // ------------------------------------------------------------ map
+
+  private _colors(): MapColors {
+    const cs = getComputedStyle(this);
+    const v = (name: string, fallback: string) => cs.getPropertyValue(name).trim() || fallback;
+    const text = v("--primary-text-color", "#212121");
+    const primary = v("--primary-color", "#03a9f4");
+    return {
+      floor: withAlpha(text, 0.07),
+      wall: withAlpha(text, 0.55),
+      rooms: [
+        "rgba(100, 140, 230, 0.38)",
+        "rgba(110, 190, 120, 0.38)",
+        "rgba(230, 120, 165, 0.38)",
+        "rgba(230, 180, 70, 0.38)",
+      ],
+      selected: withAlpha(primary, 0.55),
+      text,
+      labelBg: v("--card-background-color", "#fff"),
+      primary,
+      path: withAlpha(text, 0.6),
+      noGo: v("--error-color", "#db4437"),
+      noMop: v("--info-color", "#039be5"),
+      warn: v("--warning-color", "#ffa600"),
+      robot: v("--card-background-color", "#fff"),
+    };
+  }
+
+  private _drawMap() {
+    const canvas = this.renderRoot.querySelector<HTMLCanvasElement>("canvas.map");
+    const wrap = this.renderRoot.querySelector<HTMLElement>(".map-wrap");
+    if (!canvas || !wrap || !this._view) return;
+    const w = wrap.clientWidth;
+    const h = wrap.clientHeight;
+    if (!w || !h) return;
+    const labels: Record<string, string> = {};
+    for (const id of Object.keys(this._state?.segments ?? {})) labels[id] = this._roomName(id);
+    this._view.draw(canvas, w, h, this._colors(), {
+      selected: this._mode === "rooms" ? this._selected : [],
+      labels,
+      zones: this._mode === "zone" ? this._zones : [],
+      draftZone: this._draft,
+      target: this._mode === "goto" ? this._target : null,
+    });
+  }
+
+  private _pos(ev: PointerEvent): [number, number] {
+    const r = (ev.currentTarget as HTMLElement).getBoundingClientRect();
+    return [ev.clientX - r.left, ev.clientY - r.top];
+  }
+
+  private _onDown = (ev: PointerEvent) => {
+    if (!this._view) return;
+    const [x, y] = this._pos(ev);
+    this._pointer = { id: ev.pointerId, x, y, moved: false };
+    if (this._mode === "zone") {
+      (ev.currentTarget as HTMLElement).setPointerCapture(ev.pointerId);
+      const [cx, cy] = this._view.toCm(x, y);
+      this._draft = [cx, cy, cx, cy];
+    }
+  };
+
+  private _onMove = (ev: PointerEvent) => {
+    if (!this._pointer || ev.pointerId !== this._pointer.id || !this._view) return;
+    const [x, y] = this._pos(ev);
+    if (Math.hypot(x - this._pointer.x, y - this._pointer.y) > 6) this._pointer.moved = true;
+    if (this._mode === "zone" && this._draft) {
+      const [cx, cy] = this._view.toCm(x, y);
+      this._draft = [this._draft[0], this._draft[1], cx, cy];
+    }
+  };
+
+  private _onUp = (ev: PointerEvent) => {
+    if (!this._pointer || ev.pointerId !== this._pointer.id || !this._view) return;
+    const [x, y] = this._pos(ev);
+    const moved = this._pointer.moved;
+    this._pointer = null;
+    if (this._mode === "zone") {
+      const d = this._draft;
+      this._draft = null;
+      if (d && moved && Math.abs(d[2] - d[0]) > 20 && Math.abs(d[3] - d[1]) > 20 && this._zones.length < 5) {
+        this._zones = [...this._zones, d];
+      }
+      return;
+    }
+    if (moved) return;
+    if (this._mode === "goto") {
+      this._target = this._view.toCm(x, y);
+      return;
+    }
+    const seg = this._view.segmentAt(x, y);
+    if (!seg) return;
+    this._selected = this._selected.includes(seg)
+      ? this._selected.filter((s) => s !== seg)
+      : [...this._selected, seg];
+  };
+
+  // ------------------------------------------------------------ render
+
+  protected render() {
+    if (this._error) return html`<ha-card><div class="msg">${this._error}</div></ha-card>`;
+    if (!this._state || !this._info) return html`<ha-card><div class="msg">Connecting to robot…</div></ha-card>`;
+    return html`<ha-card>${this._panel === "more" ? this._renderMore() : this._renderMain()}</ha-card>`;
+  }
+
+  private _renderHeader(): TemplateResult {
+    const s = this._state!;
+    const running = this._running;
+    const dock = dockLabel(s.dock_status);
+    let line = statusLabel(s.status);
+    if (s.status === "error" && s.error) line = s.error;
+    else if (running && s.current.area != null)
+      line += ` · ${(s.current.area / 10000).toFixed(1)} m² · ${formatMinutes(Math.round((s.current.time ?? 0) / 60))}`;
+    else if (dock) line += ` · ${dock.toLowerCase()}`;
+    const pillClass = s.status === "error" ? "err" : running ? "run" : s.status === "docked" ? "ok" : "";
+    return html`
+      <div class="header">
+        <div class="icon"><ha-icon icon="mdi:robot-vacuum"></ha-icon></div>
+        <div class="title">
+          <div class="name">${this._config?.title ?? this._info!.name}</div>
+          <div class="sub">${s.online ? line : "Offline"}</div>
+        </div>
+        <div class="right">
+          ${s.battery != null
+            ? html`<div class="battery"><ha-icon icon=${batteryIcon(s.battery, s.battery_status)}></ha-icon>${s.battery}%</div>`
+            : nothing}
+          <div class="pill ${pillClass}">${statusLabel(s.status)}</div>
+        </div>
+      </div>
+    `;
+  }
+
+  private _renderMain(): TemplateResult {
+    const s = this._state!;
+    const modes: [Mode, string, string][] = [["rooms", "Rooms", "MapSegmentationCapability"]];
+    if (this._has("ZoneCleaningCapability")) modes.push(["zone", "Zone", "ZoneCleaningCapability"]);
+    if (this._has("GoToLocationCapability")) modes.push(["goto", "Go to", "GoToLocationCapability"]);
+    const aspect = this._view ? Math.min(1.25, Math.max(0.5, this._view.aspect)) : 0.7;
+
+    return html`
+      ${this._renderHeader()}
+      ${modes.length > 1
+        ? html`<div class="seg">
+            ${modes.map(
+              ([m, label]) => html`<button class=${this._mode === m ? "on" : ""} @click=${() => this._setMode(m)}>${label}</button>`
+            )}
+          </div>`
+        : nothing}
+      <div class="map-wrap" style="aspect-ratio: 1 / ${aspect}">
+        ${this._map
+          ? html`<canvas
+              class="map ${this._mode}"
+              role="img"
+              aria-label="Map of ${this._info!.name}. Tap rooms to select them."
+              @pointerdown=${this._onDown}
+              @pointermove=${this._onMove}
+              @pointerup=${this._onUp}
+              @pointercancel=${() => ((this._pointer = null), (this._draft = null))}
+            ></canvas>`
+          : html`<div class="msg">Waiting for the map…</div>`}
+        ${this._mode === "zone" && this._zones.length
+          ? html`<button class="map-btn" @click=${() => (this._zones = [])}>Clear zones</button>`
+          : nothing}
+      </div>
+      ${this._renderStartBar()} ${this._renderControls()}
+      <div class="links">
+        <button class="link" @click=${() => (this._panel = "more")}>
+          <span>Dock, consumables & settings</span>
+          <span class="hint">${this._moreHint()}</span>
+          <ha-icon icon="mdi:chevron-right"></ha-icon>
+        </button>
+      </div>
+    `;
+  }
+
+  private _setMode(m: Mode) {
+    this._mode = m;
+    this._draft = null;
+  }
+
+  private _summary(): [string, string] {
+    if (this._mode === "zone")
+      return this._zones.length
+        ? [`${this._zones.length} zone${this._zones.length > 1 ? "s" : ""}`, "drag to add more, up to 5"]
+        : ["Draw a zone", "drag on the map"];
+    if (this._mode === "goto")
+      return this._target ? ["Go to point", "tap to move the pin"] : ["Go to point", "tap the map to place a pin"];
+    if (this._selected.length)
+      return [
+        `${this._selected.length} room${this._selected.length > 1 ? "s" : ""}`,
+        this._selected.map((id) => this._roomName(id)).join(" → "),
+      ];
+    return ["Whole home", "or tap rooms on the map"];
+  }
+
+  private _renderStartBar(): TemplateResult {
+    const s = this._state!;
+    const op = s.presets[OP];
+    const quick = op ? QUICK_MODES.filter((m) => op.options.includes(m)) : [];
+    const [title, sub] = this._summary();
+    let label = "Start";
+    if (this._running && s.status !== "returning") label = "Pause";
+    else if (s.status === "paused") label = "Resume";
+    else if (this._mode === "goto") label = "Go";
+    const canStart =
+      label !== "Start" && label !== "Go"
+        ? true
+        : this._mode === "zone"
+          ? this._zones.length > 0
+          : this._mode === "goto"
+            ? !!this._target
+            : true;
+
+    const fan = s.presets[FAN];
+    const water = s.presets[WATER];
+    const optSummary = [
+      fan && this._fan ? `${presetLabel(this._fan)} suction` : null,
+      water && this._water && this._op !== "vacuum" ? `${presetLabel(this._water)} water` : null,
+      `${this._iterations}×`,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+
+    return html`
+      <div class="startbar">
+        <div class="summary"><b>${title}</b><span>${sub}</span>
+          ${this._selected.length && this._mode === "rooms"
+            ? html`<button class="text-btn" @click=${() => (this._selected = [])}>Clear</button>`
+            : nothing}
+        </div>
+        <div class="row">
+          ${quick.length > 1
+            ? html`<div class="seg inner">
+                ${quick.map(
+                  (m) => html`<button class=${this._op === m ? "on" : ""} @click=${() => (this._op = m)}>${presetLabel(m)}</button>`
+                )}
+              </div>`
+            : html`<div class="spacer"></div>`}
+          <button class="start" ?disabled=${!canStart} @click=${this._start}>${label}</button>
+        </div>
+        <button class="options-toggle" aria-expanded=${this._optionsOpen ? "true" : "false"} @click=${() => (this._optionsOpen = !this._optionsOpen)}>
+          <span>${optSummary}</span><b>${this._optionsOpen ? "Hide" : "Options"}</b>
+        </button>
+        ${this._optionsOpen
+          ? html`<div class="options">
+              ${fan ? this._optRow("Suction", fan.options, this._fan, (v) => (this._fan = v)) : nothing}
+              ${water && this._op !== "vacuum"
+                ? this._optRow("Water", water.options, this._water, (v) => (this._water = v))
+                : nothing}
+              ${this._optRow("Passes", ["1", "2", "3"], String(this._iterations), (v) => (this._iterations = Number(v)), (v) => `${v}×`)}
+              ${op?.options.includes("vacuum_then_mop") && this._op === "vacuum_and_mop"
+                ? this._optRow(
+                    "Order",
+                    ["together", "then"],
+                    this._thenMop ? "then" : "together",
+                    (v) => (this._thenMop = v === "then"),
+                    (v) => (v === "then" ? "Vacuum first, then mop" : "Together")
+                  )
+                : nothing}
+            </div>`
+          : nothing}
+      </div>
+    `;
+  }
+
+  private _optRow(
+    label: string,
+    options: string[],
+    value: string | undefined,
+    set: (v: string) => void,
+    fmt: (v: string) => string = presetLabel
+  ) {
+    return html`<div class="opt">
+      <span>${label}</span>
+      <div class="seg inner small">
+        ${options.map((o) => html`<button class=${value === o ? "on" : ""} @click=${() => set(o)}>${fmt(o)}</button>`)}
+      </div>
+    </div>`;
+  }
+
+  private _renderControls(): TemplateResult {
+    const btn = (icon: string, label: string, fn: () => void, show = true) =>
+      show
+        ? html`<button class="ctl" @click=${fn}><ha-icon icon=${icon}></ha-icon><span>${label}</span></button>`
+        : nothing;
+    return html`<div class="controls">
+      ${btn("mdi:stop", "Stop", () => this._send("operation", { operation: "STOP" }))}
+      ${btn("mdi:home-import-outline", "Dock", () => this._send("operation", { operation: "HOME" }))}
+      ${btn("mdi:map-marker-question-outline", "Locate", () => this._send("locate"), this._has("LocateCapability"))}
+      ${btn("mdi:delete-empty-outline", "Empty bin", () => this._send("empty_dock"), this._has("AutoEmptyDockManualTriggerCapability"))}
+    </div>`;
+  }
+
+  private _moreHint() {
+    const s = this._state!;
+    const low = Object.values(s.consumables)
+      .filter((c) => c.unit === "%" && c.value != null && c.value < 15)
+      .sort((a, b) => (a.value ?? 0) - (b.value ?? 0))[0];
+    if (low) return html`<span class="warn">${low.name} ${low.value}%</span>`;
+    return dockLabel(s.dock_status) ?? "";
+  }
+
+  private _renderMore(): TemplateResult {
+    const s = this._state!;
+    const toggles: [string, string][] = [
+      ["CarpetModeControlCapability", "Carpet boost"],
+      ["ObstacleAvoidanceControlCapability", "Obstacle avoidance"],
+      ["PetObstacleAvoidanceControlCapability", "Pet waste detection"],
+      ["KeyLockCapability", "Child lock"],
+    ];
+    const cons = Object.entries(s.consumables);
+    return html`
+      <div class="header">
+        <button class="back" aria-label="Back to map" @click=${() => (this._panel = "main")}><ha-icon icon="mdi:chevron-left"></ha-icon></button>
+        <div class="title"><div class="name">${this._info!.name}</div><div class="sub">${statusLabel(s.status)}</div></div>
+      </div>
+
+      ${this._has("AutoEmptyDockManualTriggerCapability") || s.dock_status
+        ? html`<h3>Dock</h3>
+            <div class="rowline"><span>Status</span><span class="muted">${dockLabel(s.dock_status) ?? "Idle"}</span></div>
+            ${this._has("AutoEmptyDockManualTriggerCapability")
+              ? html`<div class="rowline"><span>Empty the dustbin now</span><button class="small-btn" @click=${() => this._send("empty_dock")}>Empty</button></div>`
+              : nothing}`
+        : nothing}
+
+      ${cons.length
+        ? html`<h3>Consumables</h3>
+            ${cons.map(([id, c]) => {
+              const pct = c.unit === "%" ? c.value ?? 0 : null;
+              const low = pct != null ? pct < 15 : (c.value ?? 0) < 600;
+              return html`<div class="cons">
+                <div class="cons-main">
+                  <div class="cons-top"><span>${c.name}</span><span class=${low ? "warn" : "muted"}>${c.unit === "%" ? `${c.value ?? "–"}%` : formatMinutes(c.value)}</span></div>
+                  ${pct != null ? html`<div class="bar"><div class=${low ? "low" : ""} style="width:${Math.max(0, Math.min(100, pct))}%"></div></div>` : nothing}
+                </div>
+                <button class="small-btn" @click=${() => this._confirmReset(id, c.name)}>Reset</button>
+              </div>`;
+            })}`
+        : nothing}
+
+      <h3>Robot settings</h3>
+      ${s.carpet_sensor_mode
+        ? this._settingSeg("On carpets", s.carpet_sensor_mode.options, s.carpet_sensor_mode.value, (v) =>
+            this._send("set_carpet_sensor_mode", { value: v })
+          )
+        : nothing}
+      ${toggles
+        .filter(([cap]) => cap in s.toggles)
+        .map(
+          ([cap, label]) => html`<div class="rowline">
+            <span>${label}</span>
+            <ha-switch .checked=${s.toggles[cap]} @change=${(e: Event) => this._send("set_toggle", { capability: cap, value: (e.target as HTMLInputElement).checked })}></ha-switch>
+          </div>`
+        )}
+      ${s.volume != null
+        ? html`<div class="rowline">
+            <span>Volume</span>
+            <input type="range" min="0" max="100" .value=${String(s.volume)} aria-label="Volume"
+              @change=${(e: Event) => this._send("set_volume", { value: Number((e.target as HTMLInputElement).value) })} />
+          </div>`
+        : nothing}
+      ${s.total.count != null
+        ? html`<h3>Totals</h3>
+            <div class="stats">
+              <div><span>Area</span><b>${s.total.area != null ? Math.round(s.total.area / 10000) : "–"} m²</b></div>
+              <div><span>Cleanups</span><b>${s.total.count}</b></div>
+              <div><span>Run time</span><b>${s.total.time != null ? Math.round(s.total.time / 3600) : "–"} h</b></div>
+            </div>`
+        : nothing}
+      ${!this._info!.has_rest
+        ? html`<p class="note">Mop washing and drying, wash temperature and more need the robot's address. Add it in the integration's settings.</p>`
+        : nothing}
+    `;
+  }
+
+  private _settingSeg(label: string, options: string[], value: string | null, set: (v: string) => void) {
+    return html`<div class="rowline">
+      <span>${label}</span>
+      <div class="seg inner small">
+        ${options.map((o) => html`<button class=${value === o ? "on" : ""} @click=${() => set(o)}>${presetLabel(o)}</button>`)}
+      </div>
+    </div>`;
+  }
+
+  private _confirmReset(id: string, name: string) {
+    if (confirm(`Reset ${name}? Do this after replacing or cleaning it.`)) this._send("reset_consumable", { consumable: id });
+  }
+
+  static styles = css`
+    :host {
+      --mvh-fill: color-mix(in srgb, var(--primary-text-color) 6%, transparent);
+      --mvh-fill-2: color-mix(in srgb, var(--primary-text-color) 9%, transparent);
+      --mvh-on-primary: var(--text-primary-color, #fff);
+    }
+    ha-card {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .msg {
+      padding: 24px 8px;
+      text-align: center;
+      color: var(--secondary-text-color);
+    }
+    button {
+      font: inherit;
+      color: inherit;
+      cursor: pointer;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .icon {
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      background: color-mix(in srgb, var(--primary-color) 15%, transparent);
+      color: var(--primary-color);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .title {
+      flex: 1;
+      min-width: 0;
+    }
+    .name {
+      font-size: 17px;
+      font-weight: 500;
+    }
+    .sub {
+      font-size: 13px;
+      color: var(--secondary-text-color);
+      margin-top: 2px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .right {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 4px;
+    }
+    .battery {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      font-size: 14px;
+      font-weight: 500;
+      --mdc-icon-size: 20px;
+    }
+    .pill {
+      font-size: 12px;
+      font-weight: 500;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: var(--mvh-fill-2);
+    }
+    .pill.ok {
+      background: color-mix(in srgb, var(--success-color, #43a047) 18%, transparent);
+      color: var(--success-color, #43a047);
+    }
+    .pill.run {
+      background: color-mix(in srgb, var(--primary-color) 18%, transparent);
+      color: var(--primary-color);
+    }
+    .pill.err {
+      background: color-mix(in srgb, var(--error-color) 18%, transparent);
+      color: var(--error-color);
+    }
+    .seg {
+      display: flex;
+      gap: 3px;
+      padding: 3px;
+      border-radius: 10px;
+      background: var(--mvh-fill);
+    }
+    .seg button {
+      flex: 1;
+      min-height: 36px;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--secondary-text-color);
+      padding: 0 8px;
+      white-space: nowrap;
+    }
+    .seg button.on {
+      background: var(--primary-color);
+      color: var(--mvh-on-primary);
+    }
+    .seg.inner {
+      background: var(--card-background-color, var(--ha-card-background));
+    }
+    .seg.small button {
+      min-height: 32px;
+      font-size: 12px;
+    }
+    .map-wrap {
+      position: relative;
+      width: 100%;
+      border-radius: 12px;
+      overflow: hidden;
+      background: var(--mvh-fill);
+    }
+    canvas.map {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+    }
+    canvas.map.rooms {
+      cursor: pointer;
+    }
+    canvas.map.zone,
+    canvas.map.goto {
+      cursor: crosshair;
+    }
+    .map-btn {
+      position: absolute;
+      right: 8px;
+      top: 8px;
+      border: 0;
+      border-radius: 8px;
+      padding: 8px 12px;
+      background: var(--card-background-color);
+      font-size: 12px;
+    }
+    .startbar {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      background: var(--mvh-fill);
+      border-radius: 12px;
+      padding: 12px;
+    }
+    .summary {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      min-width: 0;
+    }
+    .summary b {
+      font-weight: 500;
+      white-space: nowrap;
+    }
+    .summary span {
+      flex: 1;
+      font-size: 12px;
+      color: var(--secondary-text-color);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .text-btn {
+      border: 0;
+      background: transparent;
+      color: var(--primary-color);
+      font-size: 12px;
+      font-weight: 500;
+      padding: 4px;
+    }
+    .row {
+      display: flex;
+      gap: 8px;
+      align-items: stretch;
+    }
+    .row .seg {
+      flex: 1;
+    }
+    .spacer {
+      flex: 1;
+    }
+    .start {
+      min-width: 96px;
+      min-height: 46px;
+      border: 0;
+      border-radius: 10px;
+      background: var(--primary-color);
+      color: var(--mvh-on-primary);
+      font-size: 15px;
+      font-weight: 700;
+      padding: 0 16px;
+    }
+    .start[disabled] {
+      opacity: 0.45;
+      cursor: default;
+    }
+    .options-toggle {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-height: 32px;
+      border: 0;
+      background: transparent;
+      padding: 0;
+      font-size: 12px;
+      color: var(--secondary-text-color);
+      text-align: left;
+    }
+    .options-toggle span {
+      flex: 1;
+    }
+    .options-toggle b {
+      color: var(--primary-color);
+      font-weight: 500;
+    }
+    .options {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .opt {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .opt > span {
+      width: 64px;
+      font-size: 12px;
+      color: var(--secondary-text-color);
+    }
+    .opt .seg {
+      flex: 1;
+    }
+    .controls {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+      grid-auto-flow: column;
+      gap: 6px;
+    }
+    .ctl {
+      min-height: 52px;
+      border: 0;
+      border-radius: 10px;
+      background: var(--mvh-fill);
+      font-size: 11px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      --mdc-icon-size: 20px;
+    }
+    .links {
+      border-top: 1px solid var(--divider-color);
+    }
+    .link {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-height: 48px;
+      border: 0;
+      background: transparent;
+      padding: 0;
+      text-align: left;
+      font-size: 14px;
+    }
+    .link > span:first-child {
+      flex: 1;
+    }
+    .hint {
+      font-size: 12px;
+      color: var(--secondary-text-color);
+    }
+    .warn {
+      color: var(--warning-color, #ffa600);
+    }
+    .muted {
+      color: var(--secondary-text-color);
+      font-size: 13px;
+    }
+    .back {
+      width: 44px;
+      height: 44px;
+      border: 0;
+      border-radius: 10px;
+      background: var(--mvh-fill);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    h3 {
+      margin: 8px 0 0;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--primary-color);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+    .rowline {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      min-height: 48px;
+      border-bottom: 1px solid var(--divider-color);
+      font-size: 14px;
+    }
+    .rowline input[type="range"] {
+      width: 50%;
+      accent-color: var(--primary-color);
+    }
+    .small-btn {
+      min-height: 36px;
+      padding: 0 12px;
+      border-radius: 8px;
+      border: 1px solid var(--divider-color);
+      background: transparent;
+      font-size: 12px;
+    }
+    .cons {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .cons-main {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .cons-top {
+      display: flex;
+      justify-content: space-between;
+      font-size: 13px;
+    }
+    .bar {
+      height: 6px;
+      border-radius: 3px;
+      background: var(--mvh-fill-2);
+    }
+    .bar > div {
+      height: 6px;
+      border-radius: 3px;
+      background: var(--success-color, #43a047);
+    }
+    .bar > div.low {
+      background: var(--warning-color, #ffa600);
+    }
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .stats > div {
+      background: var(--mvh-fill);
+      border-radius: 10px;
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+    }
+    .stats span {
+      font-size: 11px;
+      color: var(--secondary-text-color);
+    }
+    .note {
+      font-size: 12px;
+      color: var(--secondary-text-color);
+      margin: 0;
+    }
+  `;
+}
+
+function batteryIcon(level: number, status: string | null): string {
+  const r = Math.max(10, Math.min(100, Math.round(level / 10) * 10));
+  if (status === "charging") return r === 100 ? "mdi:battery-charging-100" : `mdi:battery-charging-${r}`;
+  return r === 100 ? "mdi:battery" : `mdi:battery-${r}`;
+}
