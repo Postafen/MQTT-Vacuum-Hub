@@ -82,4 +82,7 @@ export interface VacuumCardConfig {
   robot?: string; // config entry id
   title?: string;
   show_options?: boolean;
+  rotate?: 0 | 90 | 180 | 270;
+  mirror_x?: boolean;
+  mirror_y?: boolean;
 }

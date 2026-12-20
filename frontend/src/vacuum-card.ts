@@ -94,7 +94,14 @@ export class MqttVacuumCard extends LitElement {
 
   protected updated(changed: PropertyValues) {
     if (changed.has("hass")) this._subscribe();
-    if (changed.has("_map")) this._view = this._map ? new MapView(this._map) : undefined;
+    if (changed.has("_map") || changed.has("_config"))
+      this._view = this._map
+        ? new MapView(this._map, {
+            rotate: (Number(this._config?.rotate) || 0) as 0 | 90 | 180 | 270,
+            mirrorX: !!this._config?.mirror_x,
+            mirrorY: !!this._config?.mirror_y,
+          })
+        : undefined;
     this._drawMap();
     const wrap = this.renderRoot.querySelector(".map-wrap");
     if (wrap && !this._resize) {

@@ -33,6 +33,15 @@ interface Row {
 
 const PAD = 4; // pixels of map around the content
 
+export interface ViewOptions {
+  rotate?: 0 | 90 | 180 | 270; // clockwise
+  mirrorX?: boolean; // flip left-right
+  mirrorY?: boolean; // flip up-down
+}
+
+/** Affine map-pixel -> view coordinates: u = a*x + b*y + e, v = c*x + d*y + f. */
+type Affine = [number, number, number, number, number, number];
+
 export class MapView {
   private map: RobotMap;
   private minX = 0;
@@ -43,7 +52,11 @@ export class MapView {
   private segOrder: string[] = [];
   scale = 1;
 
-  constructor(map: RobotMap) {
+  private m: Affine = [1, 0, 0, 0, 1, 0];
+  private vw = 1; // view size, after rotation
+  private vh = 1;
+
+  constructor(map: RobotMap, opts: ViewOptions = {}) {
     this.map = map;
     let minX = Infinity,
       minY = Infinity,
@@ -77,11 +90,32 @@ export class MapView {
     this.minY = minY - PAD;
     this.w = maxX - minX + 1 + PAD * 2;
     this.h = maxY - minY + 1 + PAD * 2;
+
+    // Build the view transform: shift to the corner, mirror, then rotate.
+    let [a, b, e] = [1, 0, -this.minX];
+    let [c, d, f] = [0, 1, -this.minY];
+    let w = this.w,
+      h = this.h;
+    if (opts.mirrorX) [a, b, e] = [-a, -b, w - e];
+    if (opts.mirrorY) [c, d, f] = [-c, -d, h - f];
+    const rot = opts.rotate ?? 0;
+    if (rot === 90) {
+      [a, b, e, c, d, f] = [-c, -d, h - f, a, b, e];
+      [w, h] = [h, w];
+    } else if (rot === 180) {
+      [a, b, e, c, d, f] = [-a, -b, w - e, -c, -d, h - f];
+    } else if (rot === 270) {
+      [a, b, e, c, d, f] = [c, d, f, -a, -b, w - e];
+      [w, h] = [h, w];
+    }
+    this.m = [a, b, e, c, d, f];
+    this.vw = w;
+    this.vh = h;
   }
 
   /** Height/width of the drawn map. */
   get aspect(): number {
-    return this.h / this.w;
+    return this.vh / this.vw;
   }
 
   get pixelSize(): number {
@@ -94,18 +128,18 @@ export class MapView {
     canvas.height = Math.round(cssHeight * dpr);
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
-    this.scale = Math.min(cssWidth / this.w, cssHeight / this.h);
-    const offX = (cssWidth - this.w * this.scale) / 2;
-    const offY = (cssHeight - this.h * this.scale) / 2;
+    this.scale = Math.min(cssWidth / this.vw, cssHeight / this.vh);
+    const offX = (cssWidth - this.vw * this.scale) / 2;
+    const offY = (cssHeight - this.vh * this.scale) / 2;
     this.offX = offX;
     this.offY = offY;
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, cssWidth, cssHeight);
     ctx.save();
-    ctx.translate(offX, offY);
-    ctx.scale(this.scale, this.scale);
-    ctx.translate(-this.minX, -this.minY);
+    const [ma, mb, me, mc, md, mf] = this.m;
+    const k = this.scale;
+    ctx.transform(k * ma, k * mc, k * mb, k * md, offX + k * me, offY + k * mf);
 
     const s = 1 / this.scale; // one CSS pixel in map pixels
     const fill = (pixels: number[], color: string) => {
@@ -252,21 +286,22 @@ export class MapView {
       ctx.restore();
     }
 
+    ctx.restore();
+
+    // go-to pin in screen space so it always points down
     if (o.target) {
-      const [x, y] = [o.target[0] / ps, o.target[1] / ps];
+      const [x, y] = this.toScreen(o.target[0] / ps, o.target[1] / ps);
       ctx.beginPath();
       ctx.moveTo(x, y);
-      ctx.arc(x, y - 14 * s, 7 * s, Math.PI * 0.8, Math.PI * 2.2);
+      ctx.arc(x, y - 14, 7, Math.PI * 0.8, Math.PI * 2.2);
       ctx.closePath();
       ctx.fillStyle = c.primary;
       ctx.fill();
       ctx.beginPath();
-      ctx.arc(x, y - 14 * s, 2.8 * s, 0, Math.PI * 2);
+      ctx.arc(x, y - 14, 2.8, 0, Math.PI * 2);
       ctx.fillStyle = c.robot;
       ctx.fill();
     }
-
-    ctx.restore();
 
     // room labels in screen space so they stay readable
     ctx.textAlign = "center";
@@ -304,12 +339,17 @@ export class MapView {
   private offY = 0;
 
   toScreen(px: number, py: number): [number, number] {
-    return [this.offX + (px - this.minX) * this.scale, this.offY + (py - this.minY) * this.scale];
+    const [a, b, e, c, d, f] = this.m;
+    return [this.offX + (a * px + b * py + e) * this.scale, this.offY + (c * px + d * py + f) * this.scale];
   }
 
   /** Screen (CSS px inside the canvas) -> map pixel. */
   toPixel(sx: number, sy: number): [number, number] {
-    return [(sx - this.offX) / this.scale + this.minX, (sy - this.offY) / this.scale + this.minY];
+    const [a, b, e, c, d, f] = this.m;
+    const u = (sx - this.offX) / this.scale - e;
+    const v = (sy - this.offY) / this.scale - f;
+    const det = a * d - b * c; // always ±1 here
+    return [(d * u - b * v) / det, (-c * u + a * v) / det];
   }
 
   /** Screen -> centimetres, what Valetudo commands use. */

@@ -32,7 +32,12 @@ The cards are loaded automatically. You don't need to add a dashboard resource.
 type: custom:mqtt-vacuum-card
 robot: <config entry id>   # optional; picked in the visual editor. Defaults to the first robot.
 title: Downstairs           # optional
+rotate: 90                  # optional: 0, 90, 180 or 270 (clockwise)
+mirror_x: false             # optional: flip the map left–right
+mirror_y: false             # optional: flip the map up–down
 ```
+
+All options can also be set in the card's visual editor.
 
 ## Actions
 

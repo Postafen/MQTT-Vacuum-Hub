@@ -1,6 +1,14 @@
 import { LitElement, html, css } from "lit";
 import type { Hass, RobotInfo, VacuumCardConfig } from "./types";
 
+const LABELS: Record<string, string> = {
+  robot: "Robot",
+  title: "Title (optional)",
+  rotate: "Rotate map",
+  mirror_x: "Mirror left–right",
+  mirror_y: "Mirror up–down",
+};
+
 export class MqttVacuumCardEditor extends LitElement {
   static properties = {
     hass: { attribute: false },
@@ -40,13 +48,35 @@ export class MqttVacuumCardEditor extends LitElement {
         },
       },
       { name: "title", selector: { text: {} } },
+      {
+        name: "rotate",
+        selector: {
+          select: {
+            mode: "dropdown",
+            options: [
+              { value: "0", label: "No rotation" },
+              { value: "90", label: "90° clockwise" },
+              { value: "180", label: "180°" },
+              { value: "270", label: "90° counter-clockwise" },
+            ],
+          },
+        },
+      },
+      {
+        type: "grid",
+        name: "",
+        schema: [
+          { name: "mirror_x", selector: { boolean: {} } },
+          { name: "mirror_y", selector: { boolean: {} } },
+        ],
+      },
     ];
     return html`
       <ha-form
         .hass=${this.hass}
-        .data=${this._config}
+        .data=${{ ...this._config, rotate: String(this._config.rotate ?? 0) }}
         .schema=${schema}
-        .computeLabel=${(s: { name: string }) => (s.name === "robot" ? "Robot" : "Title (optional)")}
+        .computeLabel=${(s: { name: string }) => LABELS[s.name] ?? s.name}
         @value-changed=${this._changed}
       ></ha-form>
       ${this._robots.length === 0
@@ -56,8 +86,12 @@ export class MqttVacuumCardEditor extends LitElement {
   }
 
   private _changed(ev: CustomEvent) {
-    const config = { ...ev.detail.value } as VacuumCardConfig;
-    if (!config.title) delete config.title;
+    const raw = { ...ev.detail.value } as Record<string, unknown>;
+    const rot = Number(raw.rotate) || 0;
+    if (rot) raw.rotate = rot;
+    else delete raw.rotate;
+    for (const k of ["title", "mirror_x", "mirror_y"]) if (!raw[k]) delete raw[k];
+    const config = raw as unknown as VacuumCardConfig;
     this.dispatchEvent(new CustomEvent("config-changed", { detail: { config }, bubbles: true, composed: true }));
   }
 
