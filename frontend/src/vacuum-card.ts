@@ -1333,15 +1333,16 @@ export class MqttVacuumCard extends LitElement {
       position: absolute;
       width: 26px;
       height: 26px;
-      border-radius: 50%;
-      background: var(--card-background-color, #fff);
-      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
       display: flex;
       align-items: center;
       justify-content: center;
       pointer-events: none;
       color: var(--primary-color);
-      --mdc-icon-size: 16px;
+      --mdc-icon-size: 20px;
+      /* no background: a thin outline in the card colour keeps it readable on any room */
+      filter: drop-shadow(0 0 1px var(--card-background-color, #fff))
+        drop-shadow(0 0 1px var(--card-background-color, #fff))
+        drop-shadow(0 0 2px var(--card-background-color, #fff));
     }
     .badge.charging {
       color: var(--warning-color, #ffa600);
@@ -1357,7 +1358,7 @@ export class MqttVacuumCard extends LitElement {
       animation: zzz 3s ease-in-out infinite;
     }
     .z1 {
-      font-size: 9px;
+      font-size: 10px;
       left: 15px;
       top: 12px;
     }
@@ -1368,7 +1369,7 @@ export class MqttVacuumCard extends LitElement {
       animation-delay: 1s;
     }
     .z3 {
-      font-size: 14px;
+      font-size: 16px;
       left: 3px;
       top: -1px;
       animation-delay: 2s;
@@ -1378,11 +1379,11 @@ export class MqttVacuumCard extends LitElement {
       animation: spin 1.2s linear infinite;
     }
     .badge.both .i-vacuum {
-      --mdc-icon-size: 14px;
+      --mdc-icon-size: 18px;
       margin-right: -4px;
     }
     .badge.both .i-drop {
-      --mdc-icon-size: 11px;
+      --mdc-icon-size: 13px;
       color: var(--info-color, #039be5);
       animation: drip 1.4s ease-in infinite;
       align-self: flex-end;
@@ -1435,8 +1436,7 @@ export class MqttVacuumCard extends LitElement {
     }
     @keyframes pulse {
       50% {
-        transform: scale(1.18);
-        box-shadow: 0 0 0 5px color-mix(in srgb, var(--warning-color, #ffa600) 25%, transparent);
+        transform: scale(1.25);
       }
     }
     @keyframes zzz {
