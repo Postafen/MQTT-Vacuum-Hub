@@ -15,7 +15,24 @@ export interface MapColors {
   noMop: string;
   warn: string;
   robot: string;
+  carpet: string;
+  ramp: string;
+  threshold: string;
+  curtain: string;
 }
+
+/** Map features worth a legend entry, in the order they're listed. */
+export const FEATURES = [
+  "no_go_area",
+  "no_mop_area",
+  "virtual_wall",
+  "carpet",
+  "ramp",
+  "threshold",
+  "curtain",
+  "obstacle",
+] as const;
+export type Feature = (typeof FEATURES)[number];
 
 export interface Overlay {
   selected: string[]; // segment ids, in cleaning order
@@ -113,6 +130,12 @@ export class MapView {
     this.vh = h;
   }
 
+  /** Which legend-worthy features this map has. */
+  features(): Feature[] {
+    const have = new Set(this.map.entities.map((e) => e.type));
+    return FEATURES.filter((f) => have.has(f));
+  }
+
   /** Height/width of the drawn map. */
   get aspect(): number {
     return this.vh / this.vw;
@@ -180,6 +203,31 @@ export class MapView {
       ctx.strokeStyle = stroke;
       ctx.stroke();
     };
+    /** Polygon filled with diagonal stripes (spacing in screen px). */
+    const hatch = (p: number[], color: string, spacing: number, angle: 1 | -1) => {
+      const q = pts(p);
+      if (q.length < 3) return;
+      const xs = q.map((v) => v[0]);
+      const ys = q.map((v) => v[1]);
+      const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+      ctx.save();
+      ctx.beginPath();
+      q.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      ctx.closePath();
+      ctx.fillStyle = withAlpha(color, 0.12);
+      ctx.fill();
+      ctx.clip();
+      ctx.beginPath();
+      const span = x1 - x0 + (y1 - y0);
+      for (let t = -span; t <= span; t += spacing * s) {
+        ctx.moveTo(x0 + t, angle > 0 ? y0 : y1);
+        ctx.lineTo(x0 + t + (y1 - y0), angle > 0 ? y1 : y0);
+      }
+      ctx.lineWidth = 1.2 * s;
+      ctx.strokeStyle = withAlpha(color, 0.55);
+      ctx.stroke();
+      ctx.restore();
+    };
     const line = (p: number[], stroke: string, width: number, dash: number[] = []) => {
       const q = pts(p);
       if (q.length < 2) return;
@@ -215,13 +263,29 @@ export class MapView {
         case "virtual_wall":
           line(e.points, c.noGo, 2.5);
           break;
+        case "carpet":
+          hatch(e.points, c.carpet, 5, 1);
+          break;
+        case "ramp":
+          hatch(e.points, c.ramp, 7, -1);
+          poly(e.points, c.ramp, "transparent");
+          break;
+        case "threshold":
+          line(e.points, c.threshold, 3, [3, 2]);
+          break;
+        case "curtain":
+          line(e.points, c.curtain, 2.5, [6, 3]);
+          break;
         case "obstacle": {
           const [x, y] = pts(e.points)[0] ?? [];
           if (x != null) {
             ctx.beginPath();
-            ctx.arc(x, y, 3.5 * s, 0, Math.PI * 2);
+            ctx.arc(x, y, 4 * s, 0, Math.PI * 2);
             ctx.fillStyle = c.warn;
             ctx.fill();
+            ctx.lineWidth = 1.5 * s;
+            ctx.strokeStyle = c.robot;
+            ctx.stroke();
           }
           break;
         }

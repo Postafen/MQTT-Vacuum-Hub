@@ -3,6 +3,7 @@
 A Home Assistant integration and dashboard cards for robot vacuums running [Valetudo](https://valetudo.cloud). This is an independent project and is not affiliated with or endorsed by the Valetudo project.
 
 - **Live map card**: tap rooms to clean them in the order you tap. Also zone cleaning and "go to".
+- **Everything on your map**: no-go and no-mop zones, virtual walls, carpets, ramps, thresholds, curtains and obstacles, with a legend that only lists what your map has.
 - **One tap to clean**: pick Vacuum, Mop or Both and press Start. Suction, water and passes are tucked under Options.
 - **Rooms linked to your Home Assistant areas**: clean an area from automations or voice with `mqtt_vacuum_hub.clean_area`, and the map shows your area names.
 - **Follows your Home Assistant theme**, light or dark.

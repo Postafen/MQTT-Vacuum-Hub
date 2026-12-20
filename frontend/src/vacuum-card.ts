@@ -1,5 +1,5 @@
 import { LitElement, html, css, nothing, type PropertyValues, type TemplateResult } from "lit";
-import { MapView, withAlpha, type MapColors } from "./map";
+import { MapView, withAlpha, type Feature, type MapColors } from "./map";
 import { dockLabel, formatMinutes, presetLabel, statusLabel } from "./labels";
 import type { Hass, RobotInfo, RobotMap, RobotSummary, SubscribeEvent, VacuumCardConfig } from "./types";
 
@@ -282,6 +282,10 @@ export class MqttVacuumCard extends LitElement {
       noMop: v("--info-color", "#039be5"),
       warn: v("--warning-color", "#ffa600"),
       robot: v("--card-background-color", "#fff"),
+      carpet: text,
+      ramp: v("--accent-color", "#ff9800"),
+      threshold: withAlpha(text, 0.75),
+      curtain: v("--purple-color", "#926bc7"),
     };
   }
 
@@ -520,6 +524,7 @@ export class MqttVacuumCard extends LitElement {
           : html`<div class="msg">Waiting for the map…</div>`}
         ${this._renderZones()}
       </div>
+      ${this._renderLegend()}
       ${this._renderStartBar()} ${this._renderControls()}
       <div class="links">
         <button class="link" @click=${() => (this._moreOpen = true)}>
@@ -529,6 +534,24 @@ export class MqttVacuumCard extends LitElement {
         </button>
       </div>
     `;
+  }
+
+  private _renderLegend() {
+    const feats = this._view?.features() ?? [];
+    if (!feats.length) return nothing;
+    const LABEL: Record<Feature, string> = {
+      no_go_area: "No-go zone",
+      no_mop_area: "No-mop zone",
+      virtual_wall: "Virtual wall",
+      carpet: "Carpet",
+      ramp: "Ramp",
+      threshold: "Threshold",
+      curtain: "Curtain",
+      obstacle: "Obstacle",
+    };
+    return html`<div class="legend">
+      ${feats.map((f) => html`<span><i class="sw ${f}"></i>${LABEL[f]}</span>`)}
+    </div>`;
   }
 
   private _setMode(m: Mode) {
@@ -1041,6 +1064,59 @@ export class MqttVacuumCard extends LitElement {
       dialog.more[open] {
         animation: none;
       }
+    }
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px 14px;
+      margin-top: -4px;
+      font-size: 11px;
+      color: var(--secondary-text-color);
+    }
+    .legend span {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .sw {
+      display: inline-block;
+      width: 12px;
+      height: 10px;
+      border-radius: 2px;
+      box-sizing: border-box;
+    }
+    .sw.no_go_area {
+      border: 1.5px solid var(--error-color, #db4437);
+      background: color-mix(in srgb, var(--error-color, #db4437) 20%, transparent);
+    }
+    .sw.no_mop_area {
+      border: 1.5px solid var(--info-color, #039be5);
+      background: color-mix(in srgb, var(--info-color, #039be5) 20%, transparent);
+    }
+    .sw.virtual_wall {
+      height: 3px;
+      background: var(--error-color, #db4437);
+    }
+    .sw.carpet {
+      background: repeating-linear-gradient(45deg, color-mix(in srgb, var(--primary-text-color) 55%, transparent) 0 1px, transparent 1px 4px);
+    }
+    .sw.ramp {
+      border: 1px solid var(--accent-color, #ff9800);
+      background: repeating-linear-gradient(-45deg, var(--accent-color, #ff9800) 0 1px, transparent 1px 5px);
+    }
+    .sw.threshold {
+      height: 3px;
+      background: repeating-linear-gradient(90deg, var(--primary-text-color) 0 3px, transparent 3px 5px);
+    }
+    .sw.curtain {
+      height: 3px;
+      background: repeating-linear-gradient(90deg, var(--purple-color, #926bc7) 0 6px, transparent 6px 9px);
+    }
+    .sw.obstacle {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--warning-color, #ffa600);
     }
     .map-btn {
       position: absolute;
