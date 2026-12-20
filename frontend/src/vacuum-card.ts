@@ -557,7 +557,10 @@ export class MqttVacuumCard extends LitElement {
     const aspect = this._view ? Math.min(1.25, Math.max(0.5, this._view.aspect)) : 0.7;
 
     const cam = this._camera();
-    const camView = this._viewMode === "cam" && cam.ok;
+    const canDrive = !!this._info!.manual_control;
+    // the camera/drive view is there if there's a working camera, or if the robot can be driven by hand
+    const offerCam = cam.ok || canDrive;
+    const camView = this._viewMode === "cam" && offerCam;
     const tabs =
       modes.length > 1
         ? html`<div class="seg grow">
@@ -572,20 +575,28 @@ export class MqttVacuumCard extends LitElement {
         ${camView
           ? html`<div class="grow drive-title"><b>Manual control</b><span>${this._driveStatus()}</span></div>`
           : tabs}
-        ${cam.ok
+        ${offerCam
           ? html`<div class="seg">
               <button class=${camView ? "" : "on"} aria-label="Show map" aria-pressed=${camView ? "false" : "true"} @click=${() => (this._viewMode = "map")}>
                 <ha-icon icon="mdi:map-outline"></ha-icon>
               </button>
-              <button class=${camView ? "on" : ""} aria-label="Show camera" aria-pressed=${camView ? "true" : "false"} @click=${() => (this._viewMode = "cam")}>
-                <ha-icon icon="mdi:video-outline"></ha-icon>
+              <button
+                class=${camView ? "on" : ""}
+                aria-label=${cam.ok ? "Show camera" : "Drive by hand"}
+                title=${cam.ok ? "Camera and joystick" : "Drive by hand"}
+                aria-pressed=${camView ? "true" : "false"}
+                @click=${() => (this._viewMode = "cam")}
+              >
+                <ha-icon icon=${cam.ok ? "mdi:video-outline" : "mdi:gamepad-variant-outline"}></ha-icon>
               </button>
             </div>`
           : nothing}
       </div>
       <div class="map-wrap" style="aspect-ratio: 1 / ${aspect}">
         ${camView
-          ? this._renderCamera(cam.stateObj)
+          ? cam.ok
+            ? this._renderCamera(cam.stateObj)
+            : this._renderNoVideo(cam.missing)
           : this._map
           ? html`<canvas
               class="map ${this._mode}"
@@ -605,7 +616,9 @@ export class MqttVacuumCard extends LitElement {
             </button>`
           : nothing}
       </div>
-      ${cam.missing ? html`<div class="cam-note">Camera ${this._config!.camera_entity} is unavailable, showing the map.</div>` : nothing}
+      ${cam.missing && !canDrive
+        ? html`<div class="cam-note">Camera ${this._config!.camera_entity} is unavailable, showing the map.</div>`
+        : nothing}
       ${camView ? nothing : this._renderLegend()}
       ${camView && this._info!.manual_control ? this._renderJoystick() : this._renderStartBar()} ${this._renderTiles()}
     `;
@@ -742,6 +755,14 @@ export class MqttVacuumCard extends LitElement {
     const st = this.hass.states[id];
     if (!st || st.state === "unavailable") return { ok: false, missing: true };
     return { ok: true, missing: false, stateObj: st };
+  }
+
+  private _renderNoVideo(unavailable: boolean) {
+    return html`<div class="cam no-video">
+      <ha-icon icon="mdi:video-off-outline"></ha-icon>
+      <span>${unavailable ? "Camera unavailable" : "No camera"}</span>
+      <small>${unavailable ? "You can still drive with the joystick" : "Add one in the card settings, or just drive"}</small>
+    </div>`;
   }
 
   private _renderCamera(stateObj: any) {
@@ -2014,6 +2035,20 @@ export class MqttVacuumCard extends LitElement {
       object-fit: contain;
       background: #000;
       display: block;
+    }
+    .cam.no-video {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      color: rgba(255, 255, 255, 0.75);
+      font-size: 14px;
+      --mdc-icon-size: 36px;
+    }
+    .cam.no-video small {
+      font-size: 12px;
+      color: rgba(255, 255, 255, 0.5);
     }
     .cam-note {
       font-size: 12px;
