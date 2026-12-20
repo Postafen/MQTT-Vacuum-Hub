@@ -22,6 +22,8 @@ Coming next: cleaning schedules with presence detection and notifications, camer
 3. Go to **Settings › Devices & services**. Robots on the default `valetudo` prefix are found automatically; otherwise choose **Add integration › MQTT Vacuum Hub**.
 4. Optionally enter the robot's IP address (needed for features that MQTT doesn't offer), then link each room on the map to a Home Assistant area.
 
+   Each room is shown with its ID on the robot's map, for example `Kitchen (16)`. In Valetudo you can see a room's ID by zooming in on the small triangle on that room. If you entered the robot's address, you can also choose to rename the rooms in Valetudo to match your area names.
+
 The cards are loaded automatically. You don't need to add a dashboard resource.
 
 ## Vacuum card

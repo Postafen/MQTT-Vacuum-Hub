@@ -5,12 +5,16 @@
       "user": {
         "title": "Find your robot",
         "description": "Robots running Valetudo publish to MQTT under a topic prefix. The default is `valetudo`; only change it if you changed it in Valetudo's MQTT settings.",
-        "data": { "prefix": "MQTT topic prefix" }
+        "data": {
+          "prefix": "MQTT topic prefix"
+        }
       },
       "robot": {
         "title": "Pick the robot",
         "description": "Found {count} robot(s) under `{prefix}`. If yours is missing, type its identifier (shown in Valetudo under Connectivity › MQTT).",
-        "data": { "identifier": "Robot" }
+        "data": {
+          "identifier": "Robot"
+        }
       },
       "confirm": {
         "title": "Add {name}?",
@@ -19,12 +23,19 @@
       "connection": {
         "title": "Robot address (optional)",
         "description": "Some features of {name} are only available through Valetudo's web API, not MQTT: mop washing and drying, manual driving, renaming rooms and more. Enter the robot's IP address or host name to enable them, or leave it empty.",
-        "data": { "host": "IP address or host name" }
+        "data": {
+          "host": "IP address or host name"
+        }
       },
       "rooms": {
         "title": "Link map rooms to your areas",
-        "description": "Pick the Home Assistant area for each room on the robot's map. {matched} of {total} were matched by name. Linked areas can be cleaned with the `mqtt_vacuum_hub.clean_area` action and show their area names in the cards.",
-        "data": { "rename_segments": "Rename the rooms on the robot to the area names" }
+        "description": "Pick the Home Assistant area for each room on the robot's map. {matched} of {total} were matched by name. Linked areas can be cleaned with the `mqtt_vacuum_hub.clean_area` action and show their area names in the cards. The number after each room is its ID on the robot's map; in Valetudo you can see it by zooming in on the small triangle on a room.",
+        "data": {
+          "rename_segments": "Rename the rooms on the robot to the area names"
+        },
+        "data_description": {
+          "rename_segments": "Changes the room names in Valetudo itself, so its app and the map show the same names as Home Assistant. Only rooms you linked are renamed. You can rename them back in Valetudo."
+        }
       }
     },
     "error": {
@@ -39,8 +50,13 @@
     "step": {
       "rooms": {
         "title": "Link map rooms to your areas",
-        "description": "Pick the Home Assistant area for each room on the robot's map.",
-        "data": { "rename_segments": "Rename the rooms on the robot to the area names" }
+        "description": "Pick the Home Assistant area for each room on the robot's map. The number after each room is its ID on the robot's map; in Valetudo you can see it by zooming in on the small triangle on a room.",
+        "data": {
+          "rename_segments": "Rename the rooms on the robot to the area names"
+        },
+        "data_description": {
+          "rename_segments": "Changes the room names in Valetudo itself, so its app and the map show the same names as Home Assistant. Only rooms you linked are renamed. You can rename them back in Valetudo."
+        }
       }
     },
     "abort": {
@@ -52,23 +68,56 @@
       "name": "Clean area",
       "description": "Clean the rooms linked to one or more areas, with whichever robots have them on their map.",
       "fields": {
-        "area_id": { "name": "Areas", "description": "Areas to clean." },
-        "iterations": { "name": "Passes", "description": "How many times to clean each room (1–3)." },
-        "operation_mode": { "name": "Mode", "description": "For example vacuum, mop or vacuum_and_mop. Must be one the robot offers." },
-        "fan_speed": { "name": "Suction", "description": "Suction preset, for example low, medium, high or max." },
-        "water_usage": { "name": "Water", "description": "Water preset, for example low, medium or high." }
+        "area_id": {
+          "name": "Areas",
+          "description": "Areas to clean."
+        },
+        "iterations": {
+          "name": "Passes",
+          "description": "How many times to clean each room (1–3)."
+        },
+        "operation_mode": {
+          "name": "Mode",
+          "description": "For example vacuum, mop or vacuum_and_mop. Must be one the robot offers."
+        },
+        "fan_speed": {
+          "name": "Suction",
+          "description": "Suction preset, for example low, medium, high or max."
+        },
+        "water_usage": {
+          "name": "Water",
+          "description": "Water preset, for example low, medium or high."
+        }
       }
     },
     "clean_segments": {
       "name": "Clean rooms",
       "description": "Clean rooms on one robot's map by their room ID.",
       "fields": {
-        "robot": { "name": "Robot", "description": "Robot name or MQTT identifier." },
-        "segment_ids": { "name": "Room IDs", "description": "Room (segment) IDs from the robot's map." },
-        "iterations": { "name": "Passes", "description": "How many times to clean each room (1–3)." },
-        "operation_mode": { "name": "Mode", "description": "For example vacuum, mop or vacuum_and_mop." },
-        "fan_speed": { "name": "Suction", "description": "Suction preset." },
-        "water_usage": { "name": "Water", "description": "Water preset." }
+        "robot": {
+          "name": "Robot",
+          "description": "Robot name or MQTT identifier."
+        },
+        "segment_ids": {
+          "name": "Room IDs",
+          "description": "Room (segment) IDs from the robot's map."
+        },
+        "iterations": {
+          "name": "Passes",
+          "description": "How many times to clean each room (1–3)."
+        },
+        "operation_mode": {
+          "name": "Mode",
+          "description": "For example vacuum, mop or vacuum_and_mop."
+        },
+        "fan_speed": {
+          "name": "Suction",
+          "description": "Suction preset."
+        },
+        "water_usage": {
+          "name": "Water",
+          "description": "Water preset."
+        }
       }
     }
   }
