@@ -43,6 +43,9 @@ _LOGGER = logging.getLogger(__name__)
 
 LISTEN_SECONDS = 2.0
 
+# Homie $state values that mean the robot isn't there (anything else counts as present)
+OFFLINE_STATES = ("lost", "disconnected")
+
 
 async def _collect_retained(hass: HomeAssistant, topic: str) -> dict[str, str]:
     """Subscribe briefly and return topic -> payload for retained messages."""
@@ -138,6 +141,7 @@ class MqttVacuumHubConfigFlow(ConfigFlow, domain=DOMAIN):
         self._robot_name: str | None = None
         self._host: str | None = None
         self._found: dict[str, str] = {}
+        self._offline: set[str] = set()
         self._segments: dict[str, str] = {}
         self._keys: dict[str, str] = {}
 
@@ -156,6 +160,10 @@ class MqttVacuumHubConfigFlow(ConfigFlow, domain=DOMAIN):
         self._prefix, self._identifier = parts[0], parts[1]
         await self.async_set_unique_id(f"{self._prefix}/{self._identifier}")
         self._abort_if_unique_id_configured()
+        states = await _collect_retained(self.hass, f"{self._prefix}/{self._identifier}/$state")
+        if next(iter(states.values()), "ready") in OFFLINE_STATES:
+            # Leftovers from an old identifier stay on the broker as "lost".
+            return self.async_abort(reason="offline")
         names = await _collect_retained(self.hass, f"{self._prefix}/{self._identifier}/$name")
         self._robot_name = next(iter(names.values()), None)
         self.context["title_placeholders"] = {"name": self._robot_name}
@@ -174,12 +182,18 @@ class MqttVacuumHubConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             self._prefix = user_input[CONF_PREFIX].strip().strip("/") or DEFAULT_PREFIX
             found = await _collect_retained(self.hass, f"{self._prefix}/+/$name")
+            states = await _collect_retained(self.hass, f"{self._prefix}/+/$state")
+            state_of = {t.split("/")[1]: v for t, v in states.items()}
             configured = {e.unique_id for e in self._async_current_entries()}
             self._found = {}
+            self._offline = set()
             for topic, name in found.items():
                 ident = topic.split("/")[1]
-                if f"{self._prefix}/{ident}" not in configured:
-                    self._found[ident] = name or ident
+                if f"{self._prefix}/{ident}" in configured:
+                    continue
+                self._found[ident] = name or ident
+                if state_of.get(ident) in OFFLINE_STATES:
+                    self._offline.add(ident)
             return await self.async_step_robot()
 
         return self.async_show_form(
@@ -202,9 +216,13 @@ class MqttVacuumHubConfigFlow(ConfigFlow, domain=DOMAIN):
             self._abort_if_unique_id_configured()
             return await self.async_step_connection()
 
+        # online robots first; offline ones are usually leftovers of an old identifier
         options = [
-            selector.SelectOptionDict(value=ident, label=f"{name} ({ident})")
-            for ident, name in self._found.items()
+            selector.SelectOptionDict(
+                value=ident,
+                label=f"{name} ({ident})" + (" – offline, may be an old leftover" if ident in self._offline else ""),
+            )
+            for ident, name in sorted(self._found.items(), key=lambda kv: kv[0] in self._offline)
         ]
         return self.async_show_form(
             step_id="robot",

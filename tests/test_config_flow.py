@@ -103,3 +103,17 @@ async def test_model_used_when_robot_has_no_name(hass: HomeAssistant):
         result = await hass.config_entries.flow.async_configure(result["flow_id"], {"identifier": "RobotOne"})
         result = await hass.config_entries.flow.async_configure(result["flow_id"], {"host": "10.0.0.9"})
     assert result["title"] == "Acme X1"
+
+
+async def test_discovery_skips_offline_leftovers(hass: HomeAssistant):
+    from homeassistant.helpers.service_info.mqtt import MqttServiceInfo
+
+    info = MqttServiceInfo(
+        topic="valetudo/OldName/$homie", payload="4.0.0", qos=0, retain=True, subscribed_topic="valetudo/+/$homie", timestamp=0
+    )
+    with patch(f"{FLOW}._collect_retained", return_value={"valetudo/OldName/$state": "lost"}):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_MQTT}, data=info
+        )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "offline"

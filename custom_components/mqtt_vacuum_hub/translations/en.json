@@ -43,7 +43,8 @@
     },
     "abort": {
       "already_configured": "This robot is already set up.",
-      "not_valetudo": "This does not look like a Valetudo robot."
+      "not_valetudo": "This does not look like a Valetudo robot.",
+      "offline": "This robot is offline. If you changed its MQTT identifier in Valetudo, this is a leftover of the old one and can be ignored."
     }
   },
   "options": {
