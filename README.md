@@ -10,7 +10,9 @@ A Home Assistant integration and dashboard cards for robot vacuums running [Vale
 - **Follows your Home Assistant theme**, light or dark.
 - **Shows only what your robot supports**, so different models just get a shorter list of controls.
 
-Coming next: cleaning schedules with presence detection and notifications, camera view with manual driving, and dock controls that are only available through Valetudo's web API.
+- **Camera view with a joystick**: pick any Home Assistant camera, then drive the robot by hand (needs the robot's address, and a robot that supports manual control).
+
+Coming next: cleaning schedules with presence detection and notifications, and dock controls that are only available through Valetudo's web API.
 
 ## Requirements
 
@@ -38,6 +40,7 @@ rotate: 90                  # optional: 0, 90, 180 or 270 (clockwise)
 mirror_x: false             # optional: flip the map left–right
 mirror_y: false             # optional: flip the map up–down
 animations: true            # optional: animated status badges on the robot and dock
+camera_entity: camera.hallway # optional: adds a camera view with a joystick for driving by hand
 ```
 
 All options can also be set in the card's visual editor.

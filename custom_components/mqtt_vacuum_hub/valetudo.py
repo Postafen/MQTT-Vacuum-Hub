@@ -458,3 +458,44 @@ def consumable_lifetimes(properties: dict[str, Any]) -> dict[str, int]:
             topic_id += f"-{item['subType']}"
         out[topic_id] = int(item["maxValue"])
     return out
+
+
+HIGH_RES_MANUAL = "HighResolutionManualControlCapability"
+SIMPLE_MANUAL = "ManualControlCapability"
+
+
+def manual_request(
+    rest_capabilities: list[str], action: str, velocity: float = 0, angle: float = 0
+) -> tuple[str, dict[str, Any]] | None:
+    """REST call for driving the robot by hand.
+
+    Returns (path, body), or None when there's nothing to send (a stick
+    position the simple controls can't express). Prefers the analog
+    "high resolution" control and falls back to Valetudo's step commands.
+    """
+    if action not in ("enable", "disable", "move"):
+        raise CommandError(f"Unknown manual action {action!r}")
+    if HIGH_RES_MANUAL in rest_capabilities:
+        path = f"robot/capabilities/{HIGH_RES_MANUAL}"
+        if action != "move":
+            return path, {"action": action}
+        velocity = max(-1.0, min(1.0, float(velocity)))
+        angle = max(-180.0, min(180.0, float(angle)))
+        return path, {"action": "move", "vector": {"velocity": round(velocity, 3), "angle": round(angle, 1)}}
+    if SIMPLE_MANUAL in rest_capabilities:
+        path = f"robot/capabilities/{SIMPLE_MANUAL}"
+        if action != "move":
+            return path, {"action": action}
+        # same thresholds as Valetudo's own app
+        if velocity > 0.3:
+            cmd = "forward"
+        elif velocity < -0.3:
+            cmd = "backward"
+        elif angle > 30:
+            cmd = "rotate_clockwise"
+        elif angle < -30:
+            cmd = "rotate_counterclockwise"
+        else:
+            return None
+        return path, {"action": "move", "movementCommand": cmd}
+    raise CommandError("This robot can't be driven by hand")

@@ -17,6 +17,7 @@ export interface RobotInfo {
   name: string;
   identifier: string;
   has_rest: boolean;
+  manual_control?: boolean;
   areas: Record<string, string>;
   area_names: Record<string, string>;
 }
@@ -86,4 +87,5 @@ export interface VacuumCardConfig {
   mirror_x?: boolean;
   mirror_y?: boolean;
   animations?: boolean; // status badges on the robot and dock, default on
+  camera_entity?: string;
 }

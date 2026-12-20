@@ -8,6 +8,7 @@ const LABELS: Record<string, string> = {
   mirror_x: "Mirror left–right",
   mirror_y: "Mirror up–down",
   animations: "Animate the robot and dock status",
+  camera_entity: "Camera (optional, adds a camera view with a joystick)",
 };
 
 export class MqttVacuumCardEditor extends LitElement {
@@ -71,6 +72,7 @@ export class MqttVacuumCardEditor extends LitElement {
           { name: "mirror_y", selector: { boolean: {} } },
         ],
       },
+      { name: "camera_entity", selector: { entity: { domain: "camera" } } },
       { name: "animations", selector: { boolean: {} } },
     ];
     return html`
@@ -92,7 +94,7 @@ export class MqttVacuumCardEditor extends LitElement {
     const rot = Number(raw.rotate) || 0;
     if (rot) raw.rotate = rot;
     else delete raw.rotate;
-    for (const k of ["title", "mirror_x", "mirror_y"]) if (!raw[k]) delete raw[k];
+    for (const k of ["title", "mirror_x", "mirror_y", "camera_entity"]) if (!raw[k]) delete raw[k];
     if (raw.animations !== false) delete raw.animations; // on is the default
     const config = raw as unknown as VacuumCardConfig;
     this.dispatchEvent(new CustomEvent("config-changed", { detail: { config }, bubbles: true, composed: true }));

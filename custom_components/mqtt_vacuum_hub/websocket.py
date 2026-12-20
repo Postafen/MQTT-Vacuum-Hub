@@ -23,6 +23,7 @@ def async_register_websocket(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_robots)
     websocket_api.async_register_command(hass, ws_subscribe)
     websocket_api.async_register_command(hass, ws_command)
+    websocket_api.async_register_command(hass, ws_manual)
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/robots"})
@@ -110,6 +111,32 @@ async def ws_command(
         return
     try:
         await robot.async_command(msg["command"], msg["params"])
+    except CommandError as err:
+        connection.send_error(msg["id"], "invalid_command", str(err))
+        return
+    connection.send_result(msg["id"])
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/manual",
+        vol.Required("entry_id"): str,
+        vol.Required("action"): vol.In(["enable", "disable", "move"]),
+        vol.Optional("velocity", default=0): vol.All(vol.Coerce(float), vol.Range(min=-1, max=1)),
+        vol.Optional("angle", default=0): vol.All(vol.Coerce(float), vol.Range(min=-180, max=180)),
+    }
+)
+@websocket_api.async_response
+async def ws_manual(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict
+) -> None:
+    """Drive the robot by hand from the card's joystick."""
+    robot = _robots(hass).get(msg["entry_id"])
+    if robot is None:
+        connection.send_error(msg["id"], "not_found", "Robot not found")
+        return
+    try:
+        await robot.async_manual(msg["action"], msg["velocity"], msg["angle"])
     except CommandError as err:
         connection.send_error(msg["id"], "invalid_command", str(err))
         return

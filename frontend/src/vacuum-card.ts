@@ -32,6 +32,9 @@ export class MqttVacuumCard extends LitElement {
     _thenMop: { state: true },
     _optionsOpen: { state: true },
     _moreOpen: { state: true },
+    _viewMode: { state: true },
+    _knob: { state: true },
+    _speed: { state: true },
     _layout: { state: true },
   };
 
@@ -53,6 +56,12 @@ export class MqttVacuumCard extends LitElement {
   private _thenMop = false;
   private _optionsOpen = false;
   private _moreOpen = false;
+  private _viewMode: "map" | "cam" = "map";
+  private _knob: [number, number] = [0, 0]; // joystick, -1..1 each way
+  private _speed = 0.7;
+  private _barH = 0; // start bar height, so the joystick panel matches it
+  private _stickTimer?: number;
+  private _stickId: number | null = null;
   private _layout = "";
   private _zoneDrag: {
     i: number;
@@ -97,6 +106,7 @@ export class MqttVacuumCard extends LitElement {
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    this._stickEnd();
     this._unsubscribe();
     this._resize?.disconnect();
     this._resize = undefined;
@@ -120,6 +130,12 @@ export class MqttVacuumCard extends LitElement {
         dlg.showModal();
       }
       if (dlg && !this._moreOpen && dlg.open) this._animateClose(dlg);
+    }
+    const bar = this.renderRoot.querySelector<HTMLElement>(".startbar");
+    if (bar && !this._optionsOpen) {
+      // the joystick panel takes the place of the start bar and the legend
+      const legend = this.renderRoot.querySelector<HTMLElement>(".legend");
+      this._barH = bar.offsetHeight + (legend ? legend.offsetHeight + 8 : 0); // 12px gap minus the legend's -4px margin
     }
     const wrap = this.renderRoot.querySelector(".map-wrap");
     if (wrap && !this._resize) {
@@ -540,17 +556,37 @@ export class MqttVacuumCard extends LitElement {
     if (this._has("GoToLocationCapability")) modes.push(["goto", "Go to", "GoToLocationCapability"]);
     const aspect = this._view ? Math.min(1.25, Math.max(0.5, this._view.aspect)) : 0.7;
 
-    return html`
-      ${this._renderHeader()}
-      ${modes.length > 1
-        ? html`<div class="seg">
+    const cam = this._camera();
+    const camView = this._viewMode === "cam" && cam.ok;
+    const tabs =
+      modes.length > 1
+        ? html`<div class="seg grow">
             ${modes.map(
               ([m, label]) => html`<button class=${this._mode === m ? "on" : ""} @click=${() => this._setMode(m)}>${label}</button>`
             )}
           </div>`
-        : nothing}
+        : html`<div class="grow"></div>`;
+    return html`
+      ${this._renderHeader()}
+      <div class="tabs-row">
+        ${camView
+          ? html`<div class="grow drive-title"><b>Manual control</b><span>${this._driveStatus()}</span></div>`
+          : tabs}
+        ${cam.ok
+          ? html`<div class="seg">
+              <button class=${camView ? "" : "on"} aria-label="Show map" aria-pressed=${camView ? "false" : "true"} @click=${() => (this._viewMode = "map")}>
+                <ha-icon icon="mdi:map-outline"></ha-icon>
+              </button>
+              <button class=${camView ? "on" : ""} aria-label="Show camera" aria-pressed=${camView ? "true" : "false"} @click=${() => (this._viewMode = "cam")}>
+                <ha-icon icon="mdi:video-outline"></ha-icon>
+              </button>
+            </div>`
+          : nothing}
+      </div>
       <div class="map-wrap" style="aspect-ratio: 1 / ${aspect}">
-        ${this._map
+        ${camView
+          ? this._renderCamera(cam.stateObj)
+          : this._map
           ? html`<canvas
               class="map ${this._mode}"
               role="img"
@@ -561,16 +597,17 @@ export class MqttVacuumCard extends LitElement {
               @pointercancel=${() => ((this._pointer = null), (this._draft = null))}
             ></canvas>`
           : html`<div class="msg">Waiting for the map…</div>`}
-        ${this._renderBadges()}
-        ${this._renderZones()}
-        ${this._mode === "zone" && this._map && this._zones.length < 5
+        ${camView ? nothing : this._renderBadges()}
+        ${camView ? nothing : this._renderZones()}
+        ${!camView && this._mode === "zone" && this._map && this._zones.length < 5
           ? html`<button class="map-btn" @click=${() => this._addZone()}>
               <ha-icon icon="mdi:plus"></ha-icon>Add zone
             </button>`
           : nothing}
       </div>
-      ${this._renderLegend()}
-      ${this._renderStartBar()} ${this._renderTiles()}
+      ${cam.missing ? html`<div class="cam-note">Camera ${this._config!.camera_entity} is unavailable, showing the map.</div>` : nothing}
+      ${camView ? nothing : this._renderLegend()}
+      ${camView && this._info!.manual_control ? this._renderJoystick() : this._renderStartBar()} ${this._renderTiles()}
     `;
   }
 
@@ -696,6 +733,176 @@ export class MqttVacuumCard extends LitElement {
     };
     return html`<div class="legend">
       ${feats.map((f) => html`<span><i class="sw ${f}"></i>${LABEL[f]}</span>`)}
+    </div>`;
+  }
+
+  private _camera(): { ok: boolean; missing: boolean; stateObj?: any } {
+    const id = this._config?.camera_entity;
+    if (!id || !this.hass) return { ok: false, missing: false };
+    const st = this.hass.states[id];
+    if (!st || st.state === "unavailable") return { ok: false, missing: true };
+    return { ok: true, missing: false, stateObj: st };
+  }
+
+  private _renderCamera(stateObj: any) {
+    if (customElements.get("ha-camera-stream"))
+      return html`<ha-camera-stream class="cam" .hass=${this.hass} .stateObj=${stateObj} muted allow-exoplayer></ha-camera-stream>`;
+    const pic = stateObj.attributes?.entity_picture;
+    return pic
+      ? html`<img class="cam" alt="Camera ${stateObj.attributes?.friendly_name ?? ""}" src=${`${pic}&t=${Math.floor(Date.now() / 5000)}`} />`
+      : html`<div class="msg">No picture from the camera</div>`;
+  }
+
+  private get _driving() {
+    return this._state?.status === "manual_control";
+  }
+
+  private _driveStatus() {
+    if (!this._info?.manual_control) return "Not supported by this robot";
+    if (!this._driving) return this._state?.status === "docked" ? "Docked" : statusLabel(this._state?.status ?? null);
+    const [x, y] = this._knob;
+    if (Math.hypot(x, y) < 0.15) return "Ready";
+    if (Math.abs(y) >= Math.abs(x)) return y < 0 ? "Moving forward" : "Moving back";
+    return x > 0 ? "Turning right" : "Turning left";
+  }
+
+  private async _manual(action: "enable" | "disable" | "move", velocity = 0, angle = 0) {
+    if (!this.hass || !this._info) return;
+    try {
+      await this.hass.callWS({ type: "mqtt_vacuum_hub/manual", entry_id: this._info.entry_id, action, velocity, angle });
+    } catch (err: any) {
+      if (action !== "move")
+        this.dispatchEvent(
+          new CustomEvent("hass-notification", {
+            detail: { message: `Robot: ${err?.message ?? err}` },
+            bubbles: true,
+            composed: true,
+          })
+        );
+    }
+  }
+
+  private _sendStick() {
+    const [x, y] = this._knob;
+    // up on the stick = forward; sideways turns (Valetudo's own app uses ±120°)
+    this._manual("move", Math.round(-y * this._speed * 100) / 100, Math.round(x * 120));
+  }
+
+  private _stickPos(ev: PointerEvent) {
+    const r = (ev.currentTarget as HTMLElement).getBoundingClientRect();
+    let x = (ev.clientX - r.left - r.width / 2) / (r.width / 2 - 20);
+    let y = (ev.clientY - r.top - r.height / 2) / (r.height / 2 - 20);
+    const len = Math.hypot(x, y);
+    if (len > 1) [x, y] = [x / len, y / len];
+    this._knob = [x, y];
+  }
+
+  private _stickStart = (ev: PointerEvent) => {
+    if (!this._driving) return;
+    ev.preventDefault();
+    (ev.currentTarget as HTMLElement).setPointerCapture(ev.pointerId);
+    this._stickId = ev.pointerId;
+    this._stickPos(ev);
+    this._sendStick();
+    clearInterval(this._stickTimer);
+    // keep sending while held: the robot stops by itself when commands stop
+    this._stickTimer = window.setInterval(() => this._sendStick(), 100);
+  };
+
+  private _stickMove = (ev: PointerEvent) => {
+    if (ev.pointerId === this._stickId) this._stickPos(ev);
+  };
+
+  private _stickEnd = () => {
+    if (this._stickTimer === undefined && this._stickId === null) return;
+    clearInterval(this._stickTimer);
+    this._stickTimer = undefined;
+    this._stickId = null;
+    this._knob = [0, 0];
+    if (this._driving) this._manual("move", 0, 0);
+  };
+
+  private _stickKey = (ev: KeyboardEvent) => {
+    if (!this._driving) return;
+    const dir: Record<string, [number, number]> = {
+      ArrowUp: [0, -1],
+      ArrowDown: [0, 1],
+      ArrowLeft: [-1, 0],
+      ArrowRight: [1, 0],
+    };
+    const d = dir[ev.key];
+    if (!d) return;
+    ev.preventDefault();
+    if (ev.type === "keydown") {
+      this._knob = d;
+      if (this._stickTimer === undefined) {
+        this._sendStick();
+        this._stickTimer = window.setInterval(() => this._sendStick(), 100);
+      }
+    } else {
+      this._stickEnd();
+    }
+  };
+
+  private _renderJoystick() {
+    const h = this._barH || 150;
+    const size = h - 24;
+    const knob = Math.round(size * 0.34);
+    const travel = size / 2 - knob / 2 - 4;
+    const [x, y] = this._knob;
+    const driving = this._driving;
+    return html`<div class="joy-panel" style="height:${h}px">
+      <div
+        class="joy ${driving ? "" : "off"}"
+        style="width:${size}px;height:${size}px"
+        tabindex="0"
+        role="application"
+        aria-label="Joystick. Drag, or use the arrow keys, to drive the robot."
+        @pointerdown=${this._stickStart}
+        @pointermove=${this._stickMove}
+        @pointerup=${this._stickEnd}
+        @pointercancel=${this._stickEnd}
+        @keydown=${this._stickKey}
+        @keyup=${this._stickKey}
+        @blur=${this._stickEnd}
+      >
+        <ha-icon class="arr up" icon="mdi:chevron-up"></ha-icon>
+        <ha-icon class="arr down" icon="mdi:chevron-down"></ha-icon>
+        <ha-icon class="arr left" icon="mdi:chevron-left"></ha-icon>
+        <ha-icon class="arr right" icon="mdi:chevron-right"></ha-icon>
+        <div
+          class="knob ${this._stickId !== null ? "held" : ""}"
+          style="width:${knob}px;height:${knob}px;transform:translate(${x * travel}px, ${y * travel}px)"
+        ></div>
+      </div>
+      <div class="joy-side">
+        <div class="joy-hint">${driving ? "Drag to drive. Stops when you let go." : "Undock to start driving."}</div>
+        <div class="seg inner small ${driving ? "" : "dim"}">
+          ${(
+            [
+              ["Slow", 0.4],
+              ["Normal", 0.7],
+              ["Fast", 1],
+            ] as [string, number][]
+          ).map(
+            ([l, v]) => html`<button class=${this._speed === v ? "on" : ""} @click=${() => (this._speed = v)}>${l}</button>`
+          )}
+        </div>
+        <button
+          class="start"
+          @click=${async () => {
+            if (driving) {
+              this._stickEnd();
+              await this._manual("disable");
+              await this._send("operation", { operation: "HOME" });
+            } else {
+              await this._manual("enable");
+            }
+          }}
+        >
+          ${keyed(driving ? "dock" : "undock", html`<span class="start-label">${driving ? "Back to dock" : "Undock"}</span>`)}
+        </button>
+      </div>
     </div>`;
   }
 
@@ -1766,6 +1973,125 @@ export class MqttVacuumCard extends LitElement {
     }
     .bottom-row .spacer {
       flex: 1;
+    }
+    .tabs-row {
+      display: flex;
+      gap: 8px;
+      align-items: stretch;
+    }
+    .tabs-row .seg:not(.grow) button {
+      width: 44px;
+      flex: none;
+      padding: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      --mdc-icon-size: 20px;
+    }
+    .grow {
+      flex: 1;
+    }
+    .drive-title {
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      padding: 0 4px;
+      min-height: 42px;
+    }
+    .drive-title b {
+      font-weight: 500;
+      font-size: 14px;
+    }
+    .drive-title span {
+      font-size: 12px;
+      color: var(--secondary-text-color);
+    }
+    .cam {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      background: #000;
+      display: block;
+    }
+    .cam-note {
+      font-size: 12px;
+      color: var(--warning-color, #ffa600);
+      margin-top: -4px;
+    }
+    .joy-panel {
+      box-sizing: border-box;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding: 12px;
+      border-radius: 12px;
+      background: var(--mvh-fill);
+    }
+    .joy {
+      position: relative;
+      flex-shrink: 0;
+      border-radius: 50%;
+      background: var(--card-background-color);
+      border: 2px solid var(--divider-color);
+      box-sizing: border-box;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      touch-action: none;
+      cursor: grab;
+      outline: none;
+      --mdc-icon-size: 22px;
+    }
+    .joy:focus-visible {
+      border-color: var(--primary-color);
+    }
+    .joy.off {
+      opacity: 0.45;
+      cursor: default;
+    }
+    .arr {
+      position: absolute;
+      color: var(--secondary-text-color);
+    }
+    .arr.up {
+      top: 4px;
+    }
+    .arr.down {
+      bottom: 4px;
+    }
+    .arr.left {
+      left: 4px;
+    }
+    .arr.right {
+      right: 4px;
+    }
+    .knob {
+      border-radius: 50%;
+      background: var(--primary-color);
+      transition: transform 0.18s cubic-bezier(0.2, 0, 0, 1);
+      pointer-events: none;
+    }
+    .knob.held {
+      transition: none;
+    }
+    .joy-side {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .joy-hint {
+      font-size: 12px;
+      color: var(--secondary-text-color);
+    }
+    .joy-side .start {
+      min-height: 42px;
+    }
+    .seg.dim {
+      opacity: 0.45;
     }
     .bottom-row {
       display: flex;

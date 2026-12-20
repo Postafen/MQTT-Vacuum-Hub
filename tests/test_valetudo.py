@@ -9,6 +9,7 @@ from custom_components.mqtt_vacuum_hub.valetudo import (
     RobotState,
     build_command,
     consumable_lifetimes,
+    manual_request,
     match_segments_to_areas,
 )
 
@@ -151,3 +152,22 @@ def test_consumable_lifetimes():
         ]
     }
     assert consumable_lifetimes(props) == {"brush-main": 18000, "filter": 9000}
+
+
+def test_manual_request_high_res_and_simple():
+    hi = ["HighResolutionManualControlCapability"]
+    assert manual_request(hi, "enable") == (
+        "robot/capabilities/HighResolutionManualControlCapability",
+        {"action": "enable"},
+    )
+    path, body = manual_request(hi, "move", 2, -500)
+    assert body == {"action": "move", "vector": {"velocity": 1.0, "angle": -180.0}}
+
+    lo = ["ManualControlCapability"]
+    assert manual_request(lo, "move", 0.8, 0)[1] == {"action": "move", "movementCommand": "forward"}
+    assert manual_request(lo, "move", 0, -90)[1]["movementCommand"] == "rotate_counterclockwise"
+    assert manual_request(lo, "move", 0.1, 5) is None
+    with pytest.raises(CommandError):
+        manual_request([], "enable")
+    with pytest.raises(CommandError):
+        manual_request(hi, "dance")

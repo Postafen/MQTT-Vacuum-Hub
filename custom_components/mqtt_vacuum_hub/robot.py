@@ -24,6 +24,7 @@ from .valetudo import (
     RobotState,
     build_command,
     consumable_lifetimes,
+    manual_request,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -43,6 +44,7 @@ class Robot:
         self.state = RobotState()
         self._listeners: list[Listener] = []
         self._unsub: Callable[[], None] | None = None
+        self.rest_capabilities: list[str] = []
 
     @property
     def entry_id(self) -> str:
@@ -71,7 +73,16 @@ class Robot:
             )
 
     async def _async_load_lifetimes(self) -> None:
-        """Ask Valetudo how long each consumable lasts, so the card can draw bars."""
+        """Ask Valetudo what it can do over REST and how long each consumable lasts."""
+        try:
+            caps = await self.async_rest("GET", "robot/capabilities")
+        except Exception as err:  # noqa: BLE001 - optional nicety, never fatal
+            _LOGGER.debug("No capability list from %s: %s", self.host, err)
+        else:
+            if isinstance(caps, list):
+                self.rest_capabilities = [str(c) for c in caps]
+                for listener in list(self._listeners):
+                    listener({CHANGED_SEGMENTS})  # makes the card re-read info()
         try:
             props = await self.async_rest(
                 "GET", "robot/capabilities/ConsumableMonitoringCapability/properties"
@@ -178,9 +189,23 @@ class Robot:
             "name": self.name,
             "identifier": self.identifier,
             "has_rest": self.host is not None,
+            "manual_control": any(
+                c in self.rest_capabilities
+                for c in ("HighResolutionManualControlCapability", "ManualControlCapability")
+            ),
             "areas": self.areas,
             "area_names": area_names,
         }
+
+    async def async_manual(self, action: str, velocity: float = 0, angle: float = 0) -> None:
+        """Drive by hand: enable, move (velocity -1..1, angle -180..180) or disable."""
+        req = manual_request(self.rest_capabilities, action, velocity, angle)
+        if req is None:
+            return
+        try:
+            await self.async_rest("PUT", req[0], req[1])
+        except (aiohttp.ClientError, TimeoutError) as err:
+            raise CommandError(f"The robot didn't accept that: {err}") from err
 
     async def async_rest(self, method: str, path: str, json: Any = None) -> Any:
         """Call Valetudo's REST API on the robot (for features MQTT lacks)."""
