@@ -20,3 +20,5 @@ jobs:
       - uses: hacs/action@main
         with:
           category: integration
+          # Brand icons are only needed for the default HACS store listing.
+          ignore: brands
