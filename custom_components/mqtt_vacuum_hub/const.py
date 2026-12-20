@@ -7,6 +7,7 @@ CONF_IDENTIFIER = "identifier"
 CONF_HOST = "host"
 CONF_AREAS = "areas"  # options: segment_id -> area_id
 CONF_RENAME_SEGMENTS = "rename_segments"
+CONF_KNOWN_SEGMENTS = "known_segments"  # options: room ids on the map when last linked
 
 DEFAULT_PREFIX = "valetudo"
 

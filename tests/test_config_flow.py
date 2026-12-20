@@ -48,7 +48,8 @@ async def test_manual_flow_links_rooms(hass: HomeAssistant):
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"] == {"prefix": "valetudo", "identifier": "RobotOne", "host": None}
-    assert result["options"] == {"areas": {"16": kitchen.id}}
+    assert result["options"] == {"areas": {"16": kitchen.id}, "known_segments": ["16", "17"]}
+    assert result["title"] == "Example Robot"
     assert result["result"].unique_id == "valetudo/RobotOne"
 
 
@@ -65,3 +66,40 @@ async def test_bad_host_shows_error(hass: HomeAssistant):
         result = await hass.config_entries.flow.async_configure(result["flow_id"], {"host": "10.0.0.9"})
     assert result["step_id"] == "connection"
     assert result["errors"] == {"host": "cannot_connect"}
+
+
+async def test_valetudo_name_wins_over_model(hass: HomeAssistant):
+    """The name set in Valetudo is used, not the model from the web API."""
+
+    async def fake_collect(_hass, topic):
+        return {"valetudo/RobotOne/$name": "Upstairs robot"} if "$name" in topic else {}
+
+    with (
+        patch(f"{FLOW}._collect_retained", side_effect=fake_collect),
+        patch(f"{FLOW}._fetch_robot_info", return_value={"manufacturer": "Acme", "modelName": "X1"}),
+        patch(f"{FLOW}._fetch_segments", return_value={}),
+    ):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {"prefix": "valetudo"})
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {"identifier": "RobotOne"})
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {"host": "10.0.0.9"})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["title"] == "Upstairs robot"
+    assert result["data"]["host"] == "10.0.0.9"
+
+
+async def test_model_used_when_robot_has_no_name(hass: HomeAssistant):
+    with (
+        patch(f"{FLOW}._collect_retained", return_value={}),
+        patch(f"{FLOW}._fetch_robot_info", return_value={"manufacturer": "Acme", "modelName": "X1"}),
+        patch(f"{FLOW}._fetch_segments", return_value={}),
+    ):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {"prefix": "valetudo"})
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {"identifier": "RobotOne"})
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {"host": "10.0.0.9"})
+    assert result["title"] == "Acme X1"

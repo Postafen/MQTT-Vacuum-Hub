@@ -12,10 +12,11 @@ from homeassistant.components import mqtt
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .const import CONF_AREAS, CONF_HOST, CONF_IDENTIFIER, CONF_PREFIX
-from .valetudo import CHANGED_MAP, CommandError, RobotState, build_command
+from .const import CONF_AREAS, CONF_HOST, CONF_IDENTIFIER, CONF_KNOWN_SEGMENTS, CONF_PREFIX, DOMAIN
+from .valetudo import CHANGED_MAP, CHANGED_SEGMENTS, CommandError, RobotState, build_command
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -74,9 +75,41 @@ class Robot:
             return
         if CHANGED_MAP in changed and self.state.map_error:
             _LOGGER.warning("Map from %s could not be read: %s", self.name, self.state.map_error)
+        if CHANGED_SEGMENTS in changed:
+            self._check_rooms()
         if changed:
             for listener in list(self._listeners):
                 listener(changed)
+
+    @property
+    def issue_id(self) -> str:
+        return f"rooms_changed_{self.entry_id}"
+
+    @callback
+    def _check_rooms(self) -> None:
+        """Raise a repair if rooms were added or removed since they were linked."""
+        current = set(self.state.segments)
+        if not current:
+            return
+        known = set(self.entry.options.get(CONF_KNOWN_SEGMENTS) or current)
+        gone_linked = set(self.areas) - current
+        added = current - known
+        if gone_linked or added:
+            ir.async_create_issue(
+                self.hass,
+                DOMAIN,
+                self.issue_id,
+                is_fixable=False,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key="rooms_changed",
+                translation_placeholders={
+                    "name": self.name,
+                    "added": str(len(added)),
+                    "removed": str(len(gone_linked)),
+                },
+            )
+        else:
+            ir.async_delete_issue(self.hass, DOMAIN, self.issue_id)
 
     @callback
     def add_listener(self, listener: Listener) -> Callable[[], None]:
@@ -99,6 +132,8 @@ class Robot:
         """Clean the segments linked to these areas. Returns False if none matched."""
         wanted = set(area_ids)
         segs = [seg for seg, area in self.areas.items() if area in wanted]
+        if self.state.segments:  # skip links to rooms that no longer exist on the map
+            segs = [seg for seg in segs if seg in self.state.segments]
         if not segs:
             return False
         await self.async_command("clean_segments", {**params, "segment_ids": segs})

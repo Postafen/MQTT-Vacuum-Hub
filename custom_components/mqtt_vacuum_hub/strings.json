@@ -120,5 +120,11 @@
         }
       }
     }
+  },
+  "issues": {
+    "rooms_changed": {
+      "title": "Rooms changed on {name}",
+      "description": "The robot's map now has {added} new room(s), and {removed} linked room(s) are gone, for example after rooms were split or merged in Valetudo. Go to Settings › Devices & services › MQTT Vacuum Hub, open {name} and choose **Configure** to link the rooms again. The card already shows the new rooms."
+    }
   }
 }

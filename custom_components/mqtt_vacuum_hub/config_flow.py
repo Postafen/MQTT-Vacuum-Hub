@@ -31,6 +31,7 @@ from .const import (
     CONF_AREAS,
     CONF_HOST,
     CONF_IDENTIFIER,
+    CONF_KNOWN_SEGMENTS,
     CONF_PREFIX,
     CONF_RENAME_SEGMENTS,
     DEFAULT_PREFIX,
@@ -156,7 +157,7 @@ class MqttVacuumHubConfigFlow(ConfigFlow, domain=DOMAIN):
         await self.async_set_unique_id(f"{self._prefix}/{self._identifier}")
         self._abort_if_unique_id_configured()
         names = await _collect_retained(self.hass, f"{self._prefix}/{self._identifier}/$name")
-        self._robot_name = next(iter(names.values()), None) or self._identifier
+        self._robot_name = next(iter(names.values()), None)
         self.context["title_placeholders"] = {"name": self._robot_name}
         return await self.async_step_confirm()
 
@@ -191,7 +192,12 @@ class MqttVacuumHubConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_robot(self, user_input: dict | None = None) -> ConfigFlowResult:
         if user_input is not None:
             self._identifier = user_input[CONF_IDENTIFIER].strip()
-            self._robot_name = self._found.get(self._identifier, self._identifier)
+            self._robot_name = self._found.get(self._identifier)
+            if not self._robot_name:
+                names = await _collect_retained(
+                    self.hass, f"{self._prefix}/{self._identifier}/$name"
+                )
+                self._robot_name = next(iter(names.values()), None)
             await self.async_set_unique_id(f"{self._prefix}/{self._identifier}")
             self._abort_if_unique_id_configured()
             return await self.async_step_connection()
@@ -228,7 +234,8 @@ class MqttVacuumHubConfigFlow(ConfigFlow, domain=DOMAIN):
                     model = " ".join(
                         p for p in (info.get("manufacturer"), info.get("modelName")) if p
                     )
-                    if model:
+                    # The name set in Valetudo wins; the model is only a fallback.
+                    if model and not self._robot_name:
                         self._robot_name = model
             if not errors:
                 self._host = host or None
@@ -273,7 +280,7 @@ class MqttVacuumHubConfigFlow(ConfigFlow, domain=DOMAIN):
                 CONF_IDENTIFIER: self._identifier,
                 CONF_HOST: self._host,
             },
-            options={CONF_AREAS: links},
+            options={CONF_AREAS: links, CONF_KNOWN_SEGMENTS: sorted(self._segments)},
         )
 
 
@@ -303,7 +310,13 @@ class MqttVacuumHubOptionsFlow(OptionsFlow):
             links = {self._keys[k]: v for k, v in user_input.items() if k in self._keys and v}
             if host and user_input.get(CONF_RENAME_SEGMENTS):
                 await _rename_segments(self.hass, host, self._segments, links)
-            return self.async_create_entry(data={**self.config_entry.options, CONF_AREAS: links})
+            return self.async_create_entry(
+                data={
+                    **self.config_entry.options,
+                    CONF_AREAS: links,
+                    CONF_KNOWN_SEGMENTS: sorted(self._segments),
+                }
+            )
 
         current = dict(self.config_entry.options.get(CONF_AREAS, {}))
         if not current:

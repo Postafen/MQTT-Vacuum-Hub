@@ -29,7 +29,7 @@ async def robot_entry(hass: HomeAssistant, mqtt_mock):
         title="Example Robot",
         unique_id=BASE,
         data={"prefix": "valetudo", "identifier": "RobotOne", "host": None},
-        options={"areas": {"16": kitchen.id}},
+        options={"areas": {"16": kitchen.id}, "known_segments": ["16", "17"]},
     )
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
@@ -120,3 +120,32 @@ async def test_unload(hass, robot_entry):
     entry, _ = robot_entry
     assert await hass.config_entries.async_unload(entry.entry_id)
     assert hass.data[DOMAIN] == {}
+
+
+async def test_room_changes_raise_repair_and_skip_missing_rooms(hass, robot_entry, mqtt_mock):
+    from homeassistant.helpers import issue_registry as ir
+
+    entry, kitchen = robot_entry
+    issues = ir.async_get(hass)
+    issue_id = f"rooms_changed_{entry.entry_id}"
+    assert issues.async_get_issue(DOMAIN, issue_id) is None
+
+    # The linked kitchen (16) was merged away and a new room 30 appeared.
+    async_fire_mqtt_message(
+        hass, f"{BASE}/MapData/segments", json.dumps({"17": "Living room", "30": "Room 30"})
+    )
+    await hass.async_block_till_done()
+    issue = issues.async_get_issue(DOMAIN, issue_id)
+    assert issue is not None
+    assert issue.translation_placeholders == {"name": "Example Robot", "added": "1", "removed": "1"}
+
+    # Cleaning the kitchen area no longer sends a room the robot doesn't have.
+    with pytest.raises(ServiceValidationError):
+        await hass.services.async_call(DOMAIN, "clean_area", {"area_id": kitchen.id}, blocking=True)
+
+    # Back to the original rooms: the repair goes away.
+    async_fire_mqtt_message(
+        hass, f"{BASE}/MapData/segments", json.dumps({"16": "Kitchen", "17": "Living room"})
+    )
+    await hass.async_block_till_done()
+    assert issues.async_get_issue(DOMAIN, issue_id) is None
