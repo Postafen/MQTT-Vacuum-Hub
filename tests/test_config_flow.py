@@ -90,9 +90,12 @@ async def test_valetudo_name_wins_over_model(hass: HomeAssistant):
     assert result["data"]["host"] == "10.0.0.9"
 
 
-async def test_model_used_when_robot_has_no_name(hass: HomeAssistant):
+async def test_identifier_used_when_valetudo_has_default_name(hass: HomeAssistant):
+    async def fake_collect(_hass, topic):
+        return {"valetudo/RobotOne/$name": "Valetudo X1 cool-red-cat"} if "$name" in topic else {}
+
     with (
-        patch(f"{FLOW}._collect_retained", return_value={}),
+        patch(f"{FLOW}._collect_retained", side_effect=fake_collect),
         patch(f"{FLOW}._fetch_robot_info", return_value={"manufacturer": "Acme", "modelName": "X1"}),
         patch(f"{FLOW}._fetch_segments", return_value={}),
     ):
@@ -101,8 +104,24 @@ async def test_model_used_when_robot_has_no_name(hass: HomeAssistant):
         )
         result = await hass.config_entries.flow.async_configure(result["flow_id"], {"prefix": "valetudo"})
         result = await hass.config_entries.flow.async_configure(result["flow_id"], {"identifier": "RobotOne"})
+        keys = {str(k): k for k in result["data_schema"].schema}
+        assert keys["name"].default() == "RobotOne"
         result = await hass.config_entries.flow.async_configure(result["flow_id"], {"host": "10.0.0.9"})
-    assert result["title"] == "Acme X1"
+    assert result["title"] == "RobotOne"
+
+
+async def test_typed_name_is_used(hass: HomeAssistant):
+    with (
+        patch(f"{FLOW}._collect_retained", return_value={}),
+        patch(f"{FLOW}._fetch_segments", return_value={}),
+    ):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {"prefix": "valetudo"})
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {"identifier": "RobotOne"})
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {"name": "Downstairs"})
+    assert result["title"] == "Downstairs"
 
 
 async def test_discovery_skips_offline_leftovers(hass: HomeAssistant):

@@ -17,6 +17,7 @@ from homeassistant.config_entries import (
     ConfigFlowResult,
     OptionsFlow,
 )
+from homeassistant.const import CONF_NAME
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import selector
@@ -142,6 +143,7 @@ class MqttVacuumHubConfigFlow(ConfigFlow, domain=DOMAIN):
         self._host: str | None = None
         self._found: dict[str, str] = {}
         self._offline: set[str] = set()
+        self._title: str | None = None
         self._segments: dict[str, str] = {}
         self._keys: dict[str, str] = {}
 
@@ -239,23 +241,28 @@ class MqttVacuumHubConfigFlow(ConfigFlow, domain=DOMAIN):
             },
         )
 
+    def _default_name(self) -> str:
+        """The robot's custom name in Valetudo, else its MQTT identifier.
+
+        Valetudo's built-in default name ("Valetudo <model> <id>") is skipped,
+        since the identifier is what people usually choose themselves.
+        """
+        name = (self._robot_name or "").strip()
+        if name and not name.startswith("Valetudo "):
+            return name
+        return self._identifier or "Robot"
+
     async def async_step_connection(self, user_input: dict | None = None) -> ConfigFlowResult:
         errors: dict[str, str] = {}
         if user_input is not None:
             host = (user_input.get(CONF_HOST) or "").strip().removeprefix("http://").rstrip("/")
             if host:
                 try:
-                    info = await _fetch_robot_info(self.hass, host)
+                    await _fetch_robot_info(self.hass, host)
                 except (aiohttp.ClientError, TimeoutError, ValueError):
                     errors[CONF_HOST] = "cannot_connect"
-                else:
-                    model = " ".join(
-                        p for p in (info.get("manufacturer"), info.get("modelName")) if p
-                    )
-                    # The name set in Valetudo wins; the model is only a fallback.
-                    if model and not self._robot_name:
-                        self._robot_name = model
             if not errors:
+                self._title = (user_input.get(CONF_NAME) or "").strip() or self._default_name()
                 self._host = host or None
                 self._segments = await _fetch_segments(
                     self.hass, self._prefix, self._identifier or ""
@@ -266,9 +273,14 @@ class MqttVacuumHubConfigFlow(ConfigFlow, domain=DOMAIN):
 
         return self.async_show_form(
             step_id="connection",
-            data_schema=vol.Schema({vol.Optional(CONF_HOST): str}),
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_NAME, default=self._default_name()): str,
+                    vol.Optional(CONF_HOST): str,
+                }
+            ),
             errors=errors,
-            description_placeholders={"name": self._robot_name or self._identifier or ""},
+            description_placeholders={"identifier": self._identifier or ""},
         )
 
     async def async_step_rooms(self, user_input: dict | None = None) -> ConfigFlowResult:
@@ -292,7 +304,7 @@ class MqttVacuumHubConfigFlow(ConfigFlow, domain=DOMAIN):
 
     def _create(self, links: dict[str, str]) -> ConfigFlowResult:
         return self.async_create_entry(
-            title=self._robot_name or self._identifier or "Robot",
+            title=self._title or self._default_name(),
             data={
                 CONF_PREFIX: self._prefix,
                 CONF_IDENTIFIER: self._identifier,

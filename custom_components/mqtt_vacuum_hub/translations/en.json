@@ -21,10 +21,11 @@
         "description": "Found a Valetudo robot on MQTT."
       },
       "connection": {
-        "title": "Robot address (optional)",
-        "description": "Some features of {name} are only available through Valetudo's web API, not MQTT: mop washing and drying, manual driving, renaming rooms and more. Enter the robot's IP address or host name to enable them, or leave it empty.",
+        "title": "Name and address",
+        "description": "Give the robot a name for Home Assistant (MQTT identifier: `{identifier}`).\n\nSome features are only available through Valetudo's web API, not MQTT: mop washing and drying, manual driving, renaming rooms and more. Enter the robot's IP address or host name to enable them, or leave it empty.",
         "data": {
-          "host": "IP address or host name"
+          "name": "Name",
+          "host": "IP address or host name (optional)"
         }
       },
       "rooms": {
