@@ -71,5 +71,5 @@ export function formatMinutes(min: number | null | undefined): string {
   if (min == null) return "–";
   if (min < 60) return `${min} min`;
   const h = Math.floor(min / 60);
-  return h < 100 ? `${h} h ${min % 60} min` : `${h} h`;
+  return h < 100 && min % 60 ? `${h} h ${min % 60} min` : `${h} h`;
 }

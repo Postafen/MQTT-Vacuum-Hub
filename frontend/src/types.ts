@@ -42,7 +42,7 @@ export interface RobotSummary {
   volume: number | null;
   current: { area: number | null; time: number | null };
   total: { area: number | null; time: number | null; count: number | null };
-  consumables: Record<string, { value: number | null; unit: "%" | "min"; name: string }>;
+  consumables: Record<string, { value: number | null; unit: "%" | "min"; name: string; max: number | null }>;
   attachments: Record<string, boolean>;
   segments: Record<string, string>;
 }

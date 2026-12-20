@@ -16,7 +16,15 @@ from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import CONF_AREAS, CONF_HOST, CONF_IDENTIFIER, CONF_KNOWN_SEGMENTS, CONF_PREFIX, DOMAIN
-from .valetudo import CHANGED_MAP, CHANGED_SEGMENTS, CommandError, RobotState, build_command
+from .valetudo import (
+    CHANGED_MAP,
+    CHANGED_SEGMENTS,
+    CHANGED_STATE,
+    CommandError,
+    RobotState,
+    build_command,
+    consumable_lifetimes,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -57,6 +65,24 @@ class Robot:
         self._unsub = await mqtt.async_subscribe(
             self.hass, f"{self.base_topic}/#", self._on_message, qos=0, encoding=None
         )
+        if self.host:
+            self.entry.async_create_background_task(
+                self.hass, self._async_load_lifetimes(), f"{self.identifier} consumable lifetimes"
+            )
+
+    async def _async_load_lifetimes(self) -> None:
+        """Ask Valetudo how long each consumable lasts, so the card can draw bars."""
+        try:
+            props = await self.async_rest(
+                "GET", "robot/capabilities/ConsumableMonitoringCapability/properties"
+            )
+        except Exception as err:  # noqa: BLE001 - optional nicety, never fatal
+            _LOGGER.debug("No consumable lifetimes from %s: %s", self.host, err)
+            return
+        if isinstance(props, dict):
+            self.state.consumable_max = consumable_lifetimes(props)
+            for listener in list(self._listeners):
+                listener({CHANGED_STATE})
 
     @callback
     def async_stop(self) -> None:

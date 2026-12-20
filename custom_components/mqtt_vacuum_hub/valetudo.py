@@ -54,6 +54,8 @@ class RobotState:
     # node -> property -> $unit
     units: dict[str, dict[str, str]] = field(default_factory=dict)
     segments: dict[str, str] = field(default_factory=dict)
+    # consumable topic id -> full lifetime in minutes (from the REST API, if we have it)
+    consumable_max: dict[str, int] = field(default_factory=dict)
     map: dict[str, Any] | None = None
     map_error: str | None = None
 
@@ -175,12 +177,13 @@ class RobotState:
             name = self.prop_names.get("ConsumableMonitoringCapability", {}).get(prop) or prop
             raw = _int(val)
             if unit == "%":
-                consumables[prop] = {"value": raw, "unit": "%", "name": name}
+                consumables[prop] = {"value": raw, "unit": "%", "name": name, "max": None}
             else:  # Valetudo publishes remaining time in seconds on the Homie topic
                 consumables[prop] = {
                     "value": None if raw is None else raw // 60,
                     "unit": "min",
                     "name": name,
+                    "max": self.consumable_max.get(prop),
                 }
         attachments = {
             k: v == "true" for k, v in self.values.get("AttachmentStateAttribute", {}).items()
@@ -438,4 +441,20 @@ def match_segments_to_areas(
             out[seg_id] = by_name[key]
         elif key in by_id:
             out[seg_id] = by_id[key]
+    return out
+
+
+def consumable_lifetimes(properties: dict[str, Any]) -> dict[str, int]:
+    """Full lifetimes (minutes) from ConsumableMonitoringCapability/properties.
+
+    Keys match the MQTT topic ids: "<type>" or "<type>-<subType>".
+    """
+    out: dict[str, int] = {}
+    for item in properties.get("availableConsumables") or []:
+        if item.get("unit") != "minutes" or not item.get("maxValue"):
+            continue
+        topic_id = item.get("type", "")
+        if item.get("subType") and item.get("subType") != "none":
+            topic_id += f"-{item['subType']}"
+        out[topic_id] = int(item["maxValue"])
     return out

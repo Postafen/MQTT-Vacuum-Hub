@@ -569,13 +569,7 @@ export class MqttVacuumCard extends LitElement {
       </div>
       ${this._renderLegend()}
       ${this._renderStartBar()} ${this._renderControls()}
-      <div class="links">
-        <button class="link" @click=${() => (this._moreOpen = true)}>
-          <span>Dock, consumables & settings</span>
-          <span class="hint">${this._moreHint()}</span>
-          <ha-icon icon="mdi:chevron-right"></ha-icon>
-        </button>
-      </div>
+      ${this._renderTiles()}
     `;
   }
 
@@ -825,12 +819,78 @@ export class MqttVacuumCard extends LitElement {
     </div>`;
   }
 
+  private _openMore(section: "dock" | "consumables" | "settings") {
+    this._moreOpen = true;
+    this.updateComplete.then(() =>
+      requestAnimationFrame(() => {
+        const dlg = this.renderRoot.querySelector<HTMLElement>("dialog.more");
+        const target = this.renderRoot.querySelector<HTMLElement>(`#sec-${section}`);
+        if (!dlg || !target) return;
+        dlg.scrollTop =
+          section === "dock" ? 0 : target.getBoundingClientRect().top - dlg.getBoundingClientRect().top + dlg.scrollTop - 12;
+      })
+    );
+  }
+
+  private _renderTiles() {
+    const s = this._state!;
+    const parts = Object.values(s.consumables)
+      .map((c) => ({ ...c, pct: consumablePct(c) }))
+      .filter((c) => c.pct != null)
+      .sort((a, b) => a.pct! - b.pct!);
+    const worst = parts[0];
+    let consText = "All good";
+    let consClass = "";
+    if (worst && worst.pct! <= 0) {
+      consText = `${worst.name}: replace`;
+      consClass = "bad";
+    } else if (worst && worst.pct! < LOW_PCT) {
+      consText = `${worst.name} ${worst.pct}%`;
+      consClass = "warn";
+    }
+    const hasDock = this._has("AutoEmptyDockManualTriggerCapability") || !!s.dock_status;
+    const dockText = dockLabel(s.dock_status) ?? (s.status === "docked" ? "Robot docked" : "Idle");
+    const dockBusy = !!dockLabel(s.dock_status);
+    const tile = (
+      section: "dock" | "consumables" | "settings",
+      icon: string,
+      title: string,
+      sub: unknown,
+      extra: unknown = nothing,
+      cls = ""
+    ) => html`<button class="tile ${cls}" @click=${() => this._openMore(section)}>
+      <span class="tile-icon"><ha-icon icon=${icon}></ha-icon></span>
+      <span class="tile-text"><b>${title}</b><span>${sub}</span></span>
+      ${extra}
+    </button>`;
+    return html`<div class="tiles">
+      ${hasDock ? tile("dock", "mdi:home-lightning-bolt-outline", "Dock", dockText, nothing, dockBusy ? "busy" : "") : nothing}
+      ${Object.keys(s.consumables).length
+        ? tile(
+            "consumables",
+            "mdi:wrench-outline",
+            "Consumables",
+            html`<span class=${consClass}>${consText}</span>`,
+            worst
+              ? html`<span class="tile-bar"><i class=${consClass} style="width:${Math.max(4, worst.pct!)}%"></i></span>`
+              : nothing,
+            consClass ? `t-${consClass}` : ""
+          )
+        : nothing}
+      ${tile("settings", "mdi:cog-outline", "Settings", "Carpets, sound…")}
+    </div>`;
+  }
+
   private _moreHint() {
     const s = this._state!;
-    const low = Object.values(s.consumables)
-      .filter((c) => c.unit === "%" && c.value != null && c.value < 15)
-      .sort((a, b) => (a.value ?? 0) - (b.value ?? 0))[0];
-    if (low) return html`<span class="warn">${low.name} ${low.value}%</span>`;
+    const parts = Object.values(s.consumables)
+      .map((c) => ({ ...c, pct: consumablePct(c) }))
+      .filter((c) => c.pct != null)
+      .sort((a, b) => a.pct! - b.pct!);
+    const worst = parts[0];
+    if (worst && worst.pct! <= 0)
+      return html`<span class="bad"><ha-icon icon="mdi:alert-circle"></ha-icon>${worst.name} needs replacing</span>`;
+    if (worst && worst.pct! < LOW_PCT) return html`<span class="warn">${worst.name} ${worst.pct}%</span>`;
     return dockLabel(s.dock_status) ?? "";
   }
 
@@ -850,7 +910,7 @@ export class MqttVacuumCard extends LitElement {
       </div>
 
       ${this._has("AutoEmptyDockManualTriggerCapability") || s.dock_status
-        ? html`<h3>Dock</h3>
+        ? html`<h3 id="sec-dock">Dock</h3>
             <div class="rowline"><span>Status</span><span class="muted">${dockLabel(s.dock_status) ?? "Idle"}</span></div>
             ${this._has("AutoEmptyDockManualTriggerCapability")
               ? html`<div class="rowline"><span>Empty the dustbin now</span><button class="small-btn" @click=${() => this._send("empty_dock")}>Empty</button></div>`
@@ -858,13 +918,22 @@ export class MqttVacuumCard extends LitElement {
         : nothing}
 
       ${cons.length
-        ? html`<h3>Consumables</h3>
+        ? html`<h3 id="sec-consumables">Consumables</h3>
             ${cons.map(([id, c]) => {
-              const pct = c.unit === "%" ? c.value ?? 0 : null;
-              const low = pct != null ? pct < 15 : (c.value ?? 0) < 600;
+              const pct = consumablePct(c);
+              const empty = (c.value ?? 1) <= 0 || pct === 0;
+              const low = pct != null ? pct < LOW_PCT : (c.value ?? 0) < 600;
+              const valueText =
+                c.unit === "%" ? `${c.value ?? "–"}%` : pct != null ? `${pct}% · ${formatMinutes(c.value)}` : formatMinutes(c.value);
               return html`<div class="cons">
                 <div class="cons-main">
-                  <div class="cons-top"><span>${c.name}</span><span class=${low ? "warn" : "muted"}>${c.unit === "%" ? `${c.value ?? "–"}%` : formatMinutes(c.value)}</span></div>
+                  <div class="cons-top">
+                    <span>${c.name}</span>
+                    ${empty
+                      ? html`<ha-icon class="cons-alert" icon="mdi:alert-circle" title="Needs replacing" aria-label="Needs replacing"></ha-icon>`
+                      : nothing}
+                    <span class="cons-val ${empty ? "bad" : low ? "warn" : "muted"}">${valueText}</span>
+                  </div>
                   ${pct != null ? html`<div class="bar"><div class=${low ? "low" : ""} style="width:${Math.max(0, Math.min(100, pct))}%"></div></div>` : nothing}
                 </div>
                 <button class="small-btn" @click=${() => this._confirmReset(id, c.name)}>Reset</button>
@@ -872,7 +941,7 @@ export class MqttVacuumCard extends LitElement {
             })}`
         : nothing}
 
-      <h3>Robot settings</h3>
+      <h3 id="sec-settings">Robot settings</h3>
       ${s.carpet_sensor_mode
         ? this._settingSeg("On carpets", s.carpet_sensor_mode.options, s.carpet_sensor_mode.value, (v) =>
             this._send("set_carpet_sensor_mode", { value: v })
@@ -1153,6 +1222,8 @@ export class MqttVacuumCard extends LitElement {
     dialog.more {
       border: 0;
       padding: 0;
+      overflow-y: auto;
+      overscroll-behavior: contain;
       width: min(560px, calc(100vw - 32px));
       max-height: calc(100vh - 64px);
       border-radius: var(--ha-dialog-border-radius, 24px);
@@ -1661,6 +1732,99 @@ export class MqttVacuumCard extends LitElement {
       gap: 4px;
       --mdc-icon-size: 20px;
     }
+    .tiles {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+      gap: 8px;
+    }
+    .tile {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-height: 60px;
+      padding: 10px;
+      border: 0;
+      border-radius: 12px;
+      background: var(--mvh-fill);
+      text-align: left;
+      overflow: hidden;
+      transition: background 0.15s ease;
+    }
+    .tile:hover {
+      background: var(--mvh-fill-2);
+    }
+    .tile-icon {
+      flex-shrink: 0;
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: color-mix(in srgb, var(--primary-color) 15%, transparent);
+      color: var(--primary-color);
+      --mdc-icon-size: 20px;
+    }
+    .tile.busy .tile-icon {
+      animation: tile-glow 2s ease-in-out infinite;
+    }
+    .tile.t-warn .tile-icon {
+      background: color-mix(in srgb, var(--warning-color, #ffa600) 18%, transparent);
+      color: var(--warning-color, #ffa600);
+    }
+    .tile.t-bad .tile-icon {
+      background: color-mix(in srgb, var(--error-color, #db4437) 18%, transparent);
+      color: var(--error-color, #db4437);
+    }
+    .tile-text {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .tile-text b {
+      font-size: 13px;
+      font-weight: 500;
+    }
+    .tile-text > span {
+      font-size: 11px;
+      color: var(--secondary-text-color);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .tile-bar {
+      position: absolute;
+      left: 10px;
+      right: 10px;
+      bottom: 6px;
+      height: 3px;
+      border-radius: 2px;
+      background: var(--mvh-fill-2);
+    }
+    .tile-bar i {
+      display: block;
+      height: 3px;
+      border-radius: 2px;
+      background: var(--success-color, #43a047);
+    }
+    .tile-bar i.warn {
+      background: var(--warning-color, #ffa600);
+    }
+    .tile-bar i.bad {
+      background: var(--error-color, #db4437);
+    }
+    @keyframes tile-glow {
+      50% {
+        box-shadow: 0 0 0 4px color-mix(in srgb, var(--primary-color) 20%, transparent);
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .tile.busy .tile-icon {
+        animation: none;
+      }
+    }
     .links {
       border-top: 1px solid var(--divider-color);
     }
@@ -1742,8 +1906,23 @@ export class MqttVacuumCard extends LitElement {
     }
     .cons-top {
       display: flex;
-      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
       font-size: 13px;
+    }
+    .cons-top > span:first-child {
+      flex: 1;
+    }
+    .cons-alert {
+      color: var(--error-color, #db4437);
+      --mdc-icon-size: 16px;
+    }
+    .bad {
+      color: var(--error-color, #db4437);
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      --mdc-icon-size: 16px;
     }
     .bar {
       height: 6px;
@@ -1780,6 +1959,16 @@ export class MqttVacuumCard extends LitElement {
       margin: 0;
     }
   `;
+}
+
+const LOW_PCT = 15;
+
+/** Remaining life in %, or null when we don't know the part's full lifetime. */
+function consumablePct(c: { value: number | null; unit: "%" | "min"; max: number | null }): number | null {
+  if (c.value == null) return null;
+  if (c.unit === "%") return Math.max(0, Math.round(c.value));
+  if (!c.max) return null;
+  return Math.max(0, Math.min(100, Math.round((c.value / c.max) * 100)));
 }
 
 function batteryIcon(level: number, status: string | null): string {

@@ -8,6 +8,7 @@ from custom_components.mqtt_vacuum_hub.valetudo import (
     CommandError,
     RobotState,
     build_command,
+    consumable_lifetimes,
     match_segments_to_areas,
 )
 
@@ -46,7 +47,9 @@ def test_status_presets_and_consumables():
     assert out["status"] == "docked"
     assert out["battery"] == 87
     assert out["presets"]["FanSpeedControlCapability"] == {"value": "medium", "options": ["low", "medium", "high", "max"]}
-    assert out["consumables"]["brush-main"] == {"value": 11500, "unit": "min", "name": "Main Brush"}
+    assert out["consumables"]["brush-main"] == {"value": 11500, "unit": "min", "name": "Main Brush", "max": None}
+    s.consumable_max = {"brush-main": 18000}
+    assert s.summary()["consumables"]["brush-main"]["max"] == 18000
     assert out["consumables"]["filter-main"]["unit"] == "%"
     assert "WaterUsageControlCapability" not in out["presets"]
 
@@ -137,3 +140,14 @@ def test_match_segments_to_areas():
     segments = {"16": "Kitchen", "17": "living room", "18": "Room 18", "19": "Kids-Room"}
     areas = {"kitchen": "Kitchen", "living_room": "Living Room", "kids": "Kids room"}
     assert match_segments_to_areas(segments, areas) == {"16": "kitchen", "17": "living_room", "19": "kids"}
+
+
+def test_consumable_lifetimes():
+    props = {
+        "availableConsumables": [
+            {"type": "brush", "subType": "main", "unit": "minutes", "maxValue": 18000},
+            {"type": "filter", "subType": "none", "unit": "minutes", "maxValue": 9000},
+            {"type": "mop", "subType": "main", "unit": "percent"},
+        ]
+    }
+    assert consumable_lifetimes(props) == {"brush-main": 18000, "filter": 9000}
