@@ -85,4 +85,5 @@ export interface VacuumCardConfig {
   rotate?: 0 | 90 | 180 | 270;
   mirror_x?: boolean;
   mirror_y?: boolean;
+  animations?: boolean; // status badges on the robot and dock, default on
 }

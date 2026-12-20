@@ -7,6 +7,7 @@ const LABELS: Record<string, string> = {
   rotate: "Rotate map",
   mirror_x: "Mirror left–right",
   mirror_y: "Mirror up–down",
+  animations: "Animate the robot and dock status",
 };
 
 export class MqttVacuumCardEditor extends LitElement {
@@ -70,11 +71,12 @@ export class MqttVacuumCardEditor extends LitElement {
           { name: "mirror_y", selector: { boolean: {} } },
         ],
       },
+      { name: "animations", selector: { boolean: {} } },
     ];
     return html`
       <ha-form
         .hass=${this.hass}
-        .data=${{ ...this._config, rotate: String(this._config.rotate ?? 0) }}
+        .data=${{ ...this._config, rotate: String(this._config.rotate ?? 0), animations: this._config.animations !== false }}
         .schema=${schema}
         .computeLabel=${(s: { name: string }) => LABELS[s.name] ?? s.name}
         @value-changed=${this._changed}
@@ -91,6 +93,7 @@ export class MqttVacuumCardEditor extends LitElement {
     if (rot) raw.rotate = rot;
     else delete raw.rotate;
     for (const k of ["title", "mirror_x", "mirror_y"]) if (!raw[k]) delete raw[k];
+    if (raw.animations !== false) delete raw.animations; // on is the default
     const config = raw as unknown as VacuumCardConfig;
     this.dispatchEvent(new CustomEvent("config-changed", { detail: { config }, bubbles: true, composed: true }));
   }

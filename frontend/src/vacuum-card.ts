@@ -559,6 +559,7 @@ export class MqttVacuumCard extends LitElement {
               @pointercancel=${() => ((this._pointer = null), (this._draft = null))}
             ></canvas>`
           : html`<div class="msg">Waiting for the map…</div>`}
+        ${this._renderBadges()}
         ${this._renderZones()}
         ${this._mode === "zone" && this._map && this._zones.length < 5
           ? html`<button class="map-btn" @click=${() => this._addZone()}>
@@ -576,6 +577,113 @@ export class MqttVacuumCard extends LitElement {
         </button>
       </div>
     `;
+  }
+
+  /** What the robot is doing, as a small animated badge. */
+  private _robotBadge(): string | null {
+    const s = this._state!;
+    switch (s.status) {
+      case "cleaning": {
+        const op = s.presets[OP]?.value ?? "vacuum";
+        if (op === "mop") return "mop";
+        if (op === "vacuum_and_mop" || op === "vacuum_then_mop") return "both";
+        return "vacuum";
+      }
+      case "returning":
+        return "returning";
+      case "paused":
+        return "paused";
+      case "error":
+        return "error";
+      case "manual_control":
+        return "manual";
+      case "moving":
+        return "moving";
+      case "docked":
+      case "idle":
+        if (s.battery_status === "charging" && (s.battery ?? 100) < 100) return "charging";
+        return "sleeping";
+    }
+    return null;
+  }
+
+  private _dockBadge(): string | null {
+    switch (this._state!.dock_status) {
+      case "emptying":
+        return "emptying";
+      case "cleaning":
+        return "washing";
+      case "drying":
+        return "drying";
+      case "error":
+        return "dock-error";
+    }
+    return null;
+  }
+
+  private _renderBadges() {
+    if (this._config?.animations === false || !this._view || !this._layout || !this._state) return nothing;
+    const ICON: Record<string, string> = {
+      charging: "mdi:lightning-bolt",
+      vacuum: "mdi:fan",
+      mop: "mdi:water",
+      returning: "mdi:home-import-outline",
+      paused: "mdi:pause",
+      error: "mdi:alert",
+      manual: "mdi:gamepad-variant-outline",
+      moving: "mdi:navigation-variant",
+      emptying: "mdi:arrow-collapse-down",
+      washing: "mdi:water",
+      drying: "mdi:heat-wave",
+      "dock-error": "mdi:alert",
+    };
+    const LABEL: Record<string, string> = {
+      charging: "Charging",
+      sleeping: "Resting",
+      vacuum: "Vacuuming",
+      mop: "Mopping",
+      both: "Vacuuming and mopping",
+      returning: "Going home",
+      paused: "Paused",
+      error: "Error",
+      manual: "Manual control",
+      moving: "Moving",
+      emptying: "Emptying dustbin",
+      washing: "Washing mops",
+      drying: "Drying mops",
+      "dock-error": "Dock error",
+    };
+    const badge = (kind: string, pos: [number, number], side: "left" | "right") => {
+      const inner =
+        kind === "sleeping"
+          ? html`<span class="z z1">z</span><span class="z z2">z</span><span class="z z3">Z</span>`
+          : kind === "both"
+            ? html`<ha-icon class="i-vacuum" icon="mdi:fan"></ha-icon><ha-icon class="i-drop" icon="mdi:water"></ha-icon>`
+            : kind === "washing"
+              ? html`<ha-icon icon="mdi:water"></ha-icon><span class="bubble b1"></span><span class="bubble b2"></span>`
+              : html`<ha-icon icon=${ICON[kind]}></ha-icon>`;
+      // up and to the side of the robot/dock, but always inside the map
+      const [W, H] = this._layout.split("x").map(Number);
+      let left = side === "left" ? pos[0] - 34 : pos[0] + 8;
+      let top = pos[1] - 40;
+      left = Math.max(4, Math.min(W - 30, left));
+      if (top < 4) top = pos[1] + 14;
+      top = Math.min(H - 30, top);
+      return html`<div
+        class="badge ${kind}"
+        style="left:${left}px;top:${top}px"
+        role="img"
+        aria-label=${LABEL[kind]}
+        title=${LABEL[kind]}
+      >
+        ${inner}
+      </div>`;
+    };
+    const robot = this._view.entityScreen("robot_position");
+    const dock = this._view.entityScreen("charger_location");
+    const rk = this._robotBadge();
+    const dk = this._dockBadge();
+    return html`${robot && rk ? badge(rk, robot, "left") : nothing}${dock && dk ? badge(dk, dock, "right") : nothing}`;
   }
 
   private _renderLegend() {
@@ -1148,6 +1256,223 @@ export class MqttVacuumCard extends LitElement {
       dialog.more.closing,
       dialog.more::backdrop {
         animation: none;
+      }
+    }
+    .badge {
+      position: absolute;
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      background: var(--card-background-color, #fff);
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+      color: var(--primary-color);
+      --mdc-icon-size: 16px;
+    }
+    .badge.charging {
+      color: var(--warning-color, #ffa600);
+      animation: pulse 1.4s ease-in-out infinite;
+    }
+    .badge.sleeping {
+      color: var(--primary-text-color);
+    }
+    .z {
+      position: absolute;
+      font-weight: 700;
+      opacity: 0;
+      animation: zzz 3s ease-in-out infinite;
+    }
+    .z1 {
+      font-size: 9px;
+      left: 15px;
+      top: 12px;
+    }
+    .z2 {
+      font-size: 11px;
+      left: 9px;
+      top: 6px;
+      animation-delay: 1s;
+    }
+    .z3 {
+      font-size: 14px;
+      left: 3px;
+      top: -1px;
+      animation-delay: 2s;
+    }
+    .badge.vacuum ha-icon,
+    .badge.both .i-vacuum {
+      animation: spin 1.2s linear infinite;
+    }
+    .badge.both .i-vacuum {
+      --mdc-icon-size: 14px;
+      margin-right: -4px;
+    }
+    .badge.both .i-drop {
+      --mdc-icon-size: 11px;
+      color: var(--info-color, #039be5);
+      animation: drip 1.4s ease-in infinite;
+      align-self: flex-end;
+    }
+    .badge.mop ha-icon,
+    .badge.washing ha-icon {
+      color: var(--info-color, #039be5);
+      animation: drip 1.4s ease-in infinite;
+    }
+    .badge.returning ha-icon {
+      animation: bob 1.2s ease-in-out infinite;
+    }
+    .badge.paused {
+      animation: fade 1.6s ease-in-out infinite;
+    }
+    .badge.error,
+    .badge.dock-error {
+      color: var(--error-color, #db4437);
+      animation: shake 1.2s ease-in-out infinite;
+    }
+    .badge.emptying ha-icon {
+      animation: drop-in 0.9s ease-in infinite;
+    }
+    .badge.drying ha-icon {
+      color: var(--warning-color, #ffa600);
+      animation: rise 1.6s ease-in-out infinite;
+    }
+    .badge.moving ha-icon,
+    .badge.manual ha-icon {
+      animation: bob 0.9s ease-in-out infinite;
+    }
+    .bubble {
+      position: absolute;
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      border: 1.5px solid var(--info-color, #039be5);
+      box-sizing: border-box;
+      opacity: 0;
+      animation: bubble 1.8s ease-out infinite;
+    }
+    .b1 {
+      left: 4px;
+      bottom: 4px;
+    }
+    .b2 {
+      right: 4px;
+      bottom: 6px;
+      animation-delay: 0.9s;
+    }
+    @keyframes pulse {
+      50% {
+        transform: scale(1.18);
+        box-shadow: 0 0 0 5px color-mix(in srgb, var(--warning-color, #ffa600) 25%, transparent);
+      }
+    }
+    @keyframes zzz {
+      0% {
+        opacity: 0;
+        transform: translate(2px, 3px);
+      }
+      25%,
+      70% {
+        opacity: 1;
+      }
+      100% {
+        opacity: 0;
+        transform: translate(-2px, -4px);
+      }
+    }
+    @keyframes spin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+    @keyframes drip {
+      0% {
+        transform: translateY(-3px);
+        opacity: 0;
+      }
+      30% {
+        opacity: 1;
+      }
+      100% {
+        transform: translateY(4px);
+        opacity: 0;
+      }
+    }
+    @keyframes bob {
+      50% {
+        transform: translateY(-3px);
+      }
+    }
+    @keyframes fade {
+      50% {
+        opacity: 0.45;
+      }
+    }
+    @keyframes shake {
+      0%,
+      60%,
+      100% {
+        transform: translateX(0);
+      }
+      70% {
+        transform: translateX(-2px);
+      }
+      80% {
+        transform: translateX(2px);
+      }
+      90% {
+        transform: translateX(-1px);
+      }
+    }
+    @keyframes drop-in {
+      0% {
+        transform: translateY(-4px);
+        opacity: 0.35;
+      }
+      40% {
+        opacity: 1;
+      }
+      100% {
+        transform: translateY(3px);
+        opacity: 0.35;
+      }
+    }
+    @keyframes rise {
+      0% {
+        transform: translateY(3px);
+        opacity: 0.3;
+      }
+      50% {
+        opacity: 1;
+      }
+      100% {
+        transform: translateY(-3px);
+        opacity: 0.3;
+      }
+    }
+    @keyframes bubble {
+      0% {
+        transform: translateY(0) scale(0.6);
+        opacity: 0;
+      }
+      30% {
+        opacity: 1;
+      }
+      100% {
+        transform: translateY(-14px) scale(1.1);
+        opacity: 0;
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .badge,
+      .badge *,
+      .z {
+        animation: none !important;
+      }
+      .z {
+        opacity: 1;
       }
     }
     .legend {

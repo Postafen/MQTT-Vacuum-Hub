@@ -130,6 +130,14 @@ export class MapView {
     this.vh = h;
   }
 
+  /** Screen position of the first entity of a type (robot_position, charger_location). */
+  entityScreen(type: string): [number, number] | null {
+    const e = this.map.entities.find((x) => x.type === type);
+    if (!e || e.points.length < 2) return null;
+    const ps = this.pixelSize;
+    return this.toScreen(e.points[0] / ps, e.points[1] / ps);
+  }
+
   /** Which legend-worthy features this map has. */
   features(): Feature[] {
     const have = new Set(this.map.entities.map((e) => e.type));

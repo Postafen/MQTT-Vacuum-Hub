@@ -6,6 +6,7 @@ A Home Assistant integration and dashboard cards for robot vacuums running [Vale
 - **Everything on your map**: no-go and no-mop zones, virtual walls, carpets, ramps, thresholds, curtains and obstacles, with a legend that only lists what your map has.
 - **One tap to clean**: pick Vacuum, Mop or Both and press Start. Suction, water and passes are tucked under Options.
 - **Rooms linked to your Home Assistant areas**: clean an area from automations or voice with `mqtt_vacuum_hub.clean_area`, and the map shows your area names.
+- **Animated status** on the map: charging, asleep, vacuuming, mopping, heading home, and the dock emptying, washing or drying. Can be turned off, and stays still with reduced motion.
 - **Follows your Home Assistant theme**, light or dark.
 - **Shows only what your robot supports**, so different models just get a shorter list of controls.
 
@@ -36,6 +37,7 @@ title: Downstairs           # optional
 rotate: 90                  # optional: 0, 90, 180 or 270 (clockwise)
 mirror_x: false             # optional: flip the map left–right
 mirror_y: false             # optional: flip the map up–down
+animations: true            # optional: animated status badges on the robot and dock
 ```
 
 All options can also be set in the card's visual editor.
