@@ -4,7 +4,6 @@ import { dockLabel, formatMinutes, presetLabel, statusLabel } from "./labels";
 import type { Hass, RobotInfo, RobotMap, RobotSummary, SubscribeEvent, VacuumCardConfig } from "./types";
 
 type Mode = "rooms" | "zone" | "goto";
-type Panel = "main" | "more";
 
 const OP = "OperationModeControlCapability";
 const FAN = "FanSpeedControlCapability";
@@ -31,7 +30,8 @@ export class MqttVacuumCard extends LitElement {
     _iterations: { state: true },
     _thenMop: { state: true },
     _optionsOpen: { state: true },
-    _panel: { state: true },
+    _moreOpen: { state: true },
+    _layout: { state: true },
   };
 
   hass?: Hass;
@@ -51,7 +51,16 @@ export class MqttVacuumCard extends LitElement {
   private _iterations = 1;
   private _thenMop = false;
   private _optionsOpen = false;
-  private _panel: Panel = "main";
+  private _moreOpen = false;
+  private _layout = "";
+  private _zoneDrag: {
+    i: number;
+    kind: "move" | "resize";
+    id: number;
+    start: [number, number];
+    orig: [number, number, number, number];
+    fixed: [number, number];
+  } | null = null;
 
   private _unsub?: Promise<() => void>;
   private _subscribedTo?: string;
@@ -103,6 +112,11 @@ export class MqttVacuumCard extends LitElement {
           })
         : undefined;
     this._drawMap();
+    if (changed.has("_moreOpen")) {
+      const dlg = this.renderRoot.querySelector<HTMLDialogElement>("dialog.more");
+      if (dlg && this._moreOpen && !dlg.open) dlg.showModal();
+      if (dlg && !this._moreOpen && dlg.open) dlg.close();
+    }
     const wrap = this.renderRoot.querySelector(".map-wrap");
     if (wrap && !this._resize) {
       this._resize = new ResizeObserver(() => this._drawMap());
@@ -283,9 +297,100 @@ export class MqttVacuumCard extends LitElement {
     this._view.draw(canvas, w, h, this._colors(), {
       selected: this._mode === "rooms" ? this._selected : [],
       labels,
-      zones: this._mode === "zone" ? this._zones : [],
+      zones: [],
       draftZone: this._draft,
       target: this._mode === "goto" ? this._target : null,
+    });
+    // zone handles are HTML on top of the canvas; re-render them when the map size changes
+    const layout = `${w}x${h}`;
+    if (layout !== this._layout) this._layout = layout;
+  }
+
+  // ------------------------------------------------------------ zone editing
+
+  /** A zone (cm) as a screen rectangle inside the map. */
+  private _zoneRect(z: [number, number, number, number]) {
+    const v = this._view!;
+    const ps = v.pixelSize;
+    const [x1, y1] = v.toScreen(z[0] / ps, z[1] / ps);
+    const [x2, y2] = v.toScreen(z[2] / ps, z[3] / ps);
+    return { left: Math.min(x1, x2), top: Math.min(y1, y2), width: Math.abs(x2 - x1), height: Math.abs(y2 - y1) };
+  }
+
+  private _wrapPos(ev: PointerEvent): [number, number] {
+    const r = this.renderRoot.querySelector(".map-wrap")!.getBoundingClientRect();
+    return [ev.clientX - r.left, ev.clientY - r.top];
+  }
+
+  private _zoneDown(ev: PointerEvent, i: number, kind: "move" | "resize", corner?: "tl" | "tr" | "bl" | "br") {
+    if (!this._view) return;
+    ev.stopPropagation();
+    ev.preventDefault();
+    (ev.currentTarget as HTMLElement).setPointerCapture(ev.pointerId);
+    const z = this._zones[i];
+    const r = this._zoneRect(z);
+    const opposite: Record<string, [number, number]> = {
+      tl: [r.left + r.width, r.top + r.height],
+      tr: [r.left, r.top + r.height],
+      bl: [r.left + r.width, r.top],
+      br: [r.left, r.top],
+    };
+    const [sx, sy] = this._wrapPos(ev);
+    this._zoneDrag = {
+      i,
+      kind,
+      id: ev.pointerId,
+      start: this._view.toCm(sx, sy),
+      orig: [...z] as [number, number, number, number],
+      fixed: corner ? this._view.toCm(...opposite[corner]) : [0, 0],
+    };
+  }
+
+  private _zoneMove(ev: PointerEvent) {
+    const d = this._zoneDrag;
+    if (!d || ev.pointerId !== d.id || !this._view) return;
+    const [cx, cy] = this._view.toCm(...this._wrapPos(ev));
+    let z: [number, number, number, number];
+    if (d.kind === "move") {
+      const dx = cx - d.start[0];
+      const dy = cy - d.start[1];
+      z = [d.orig[0] + dx, d.orig[1] + dy, d.orig[2] + dx, d.orig[3] + dy];
+    } else {
+      z = [d.fixed[0], d.fixed[1], cx, cy];
+      if (Math.abs(z[2] - z[0]) < 25 || Math.abs(z[3] - z[1]) < 25) return; // keep a usable minimum size
+    }
+    this._zones = this._zones.map((old, j) => (j === d.i ? z : old));
+  }
+
+  private _zoneUp(ev: PointerEvent) {
+    if (this._zoneDrag && ev.pointerId === this._zoneDrag.id) this._zoneDrag = null;
+  }
+
+  private _renderZones() {
+    if (this._mode !== "zone" || !this._view || !this._layout) return nothing;
+    return this._zones.map((z, i) => {
+      const r = this._zoneRect(z);
+      const corner = (c: "tl" | "tr" | "bl" | "br") =>
+        html`<div class="handle ${c}" @pointerdown=${(e: PointerEvent) => this._zoneDown(e, i, "resize", c)}></div>`;
+      return html`<div
+        class="zone-box"
+        style="left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px"
+        @pointerdown=${(e: PointerEvent) => this._zoneDown(e, i, "move")}
+        @pointermove=${(e: PointerEvent) => this._zoneMove(e)}
+        @pointerup=${(e: PointerEvent) => this._zoneUp(e)}
+        @pointercancel=${(e: PointerEvent) => this._zoneUp(e)}
+      >
+        <span class="zone-label">${i + 1}</span>
+        ${corner("tl")}${corner("tr")}${corner("bl")}${corner("br")}
+        <button
+          class="zone-del ${r.top < 44 ? "below" : ""}"
+          aria-label="Delete zone ${i + 1}"
+          @pointerdown=${(e: PointerEvent) => e.stopPropagation()}
+          @click=${() => (this._zones = this._zones.filter((_, j) => j !== i))}
+        >
+          <ha-icon icon="mdi:close"></ha-icon>
+        </button>
+      </div>`;
     });
   }
 
@@ -345,7 +450,17 @@ export class MqttVacuumCard extends LitElement {
   protected render() {
     if (this._error) return html`<ha-card><div class="msg">${this._error}</div></ha-card>`;
     if (!this._state || !this._info) return html`<ha-card><div class="msg">Connecting to robot…</div></ha-card>`;
-    return html`<ha-card>${this._panel === "more" ? this._renderMore() : this._renderMain()}</ha-card>`;
+    return html`<ha-card>${this._renderMain()}</ha-card>
+      <dialog
+        class="more"
+        aria-label="${this._info.name}: dock, consumables and settings"
+        @close=${() => (this._moreOpen = false)}
+        @click=${(e: Event) => {
+          if (e.target === e.currentTarget) this._moreOpen = false; // tap on the backdrop
+        }}
+      >
+        <div class="dialog-body">${this._moreOpen ? this._renderMore() : nothing}</div>
+      </dialog>`;
   }
 
   private _renderHeader(): TemplateResult {
@@ -403,13 +518,11 @@ export class MqttVacuumCard extends LitElement {
               @pointercancel=${() => ((this._pointer = null), (this._draft = null))}
             ></canvas>`
           : html`<div class="msg">Waiting for the map…</div>`}
-        ${this._mode === "zone" && this._zones.length
-          ? html`<button class="map-btn" @click=${() => (this._zones = [])}>Clear zones</button>`
-          : nothing}
+        ${this._renderZones()}
       </div>
       ${this._renderStartBar()} ${this._renderControls()}
       <div class="links">
-        <button class="link" @click=${() => (this._panel = "more")}>
+        <button class="link" @click=${() => (this._moreOpen = true)}>
           <span>Dock, consumables & settings</span>
           <span class="hint">${this._moreHint()}</span>
           <ha-icon icon="mdi:chevron-right"></ha-icon>
@@ -426,7 +539,10 @@ export class MqttVacuumCard extends LitElement {
   private _summary(): [string, string] {
     if (this._mode === "zone")
       return this._zones.length
-        ? [`${this._zones.length} zone${this._zones.length > 1 ? "s" : ""}`, "drag to add more, up to 5"]
+        ? [
+            `${this._zones.length} zone${this._zones.length > 1 ? "s" : ""}`,
+            this._zones.length < 5 ? "drag on the map to add more, up to 5" : "drag a zone to move it, corners to resize",
+          ]
         : ["Draw a zone", "drag on the map"];
     if (this._mode === "goto")
       return this._target ? ["Go to point", "tap to move the pin"] : ["Go to point", "tap the map to place a pin"];
@@ -486,8 +602,8 @@ export class MqttVacuumCard extends LitElement {
         <button class="options-toggle" aria-expanded=${this._optionsOpen ? "true" : "false"} @click=${() => (this._optionsOpen = !this._optionsOpen)}>
           <span>${optSummary}</span><b>${this._optionsOpen ? "Hide" : "Options"}</b>
         </button>
-        ${this._optionsOpen
-          ? html`<div class="options">
+        <div class="options-wrap ${this._optionsOpen ? "open" : ""}" ?inert=${!this._optionsOpen}>
+          <div class="options">
               ${fan ? this._optRow("Suction", fan.options, this._fan, (v) => (this._fan = v)) : nothing}
               ${water && this._op !== "vacuum"
                 ? this._optRow("Water", water.options, this._water, (v) => (this._water = v))
@@ -502,8 +618,8 @@ export class MqttVacuumCard extends LitElement {
                     (v) => (v === "then" ? "Vacuum first, then mop" : "Together")
                   )
                 : nothing}
-            </div>`
-          : nothing}
+            </div>
+        </div>
       </div>
     `;
   }
@@ -556,8 +672,8 @@ export class MqttVacuumCard extends LitElement {
     const cons = Object.entries(s.consumables);
     return html`
       <div class="header">
-        <button class="back" aria-label="Back to map" @click=${() => (this._panel = "main")}><ha-icon icon="mdi:chevron-left"></ha-icon></button>
         <div class="title"><div class="name">${this._info!.name}</div><div class="sub">${statusLabel(s.status)}</div></div>
+        <button class="close" aria-label="Close" @click=${() => (this._moreOpen = false)}><ha-icon icon="mdi:close"></ha-icon></button>
       </div>
 
       ${this._has("AutoEmptyDockManualTriggerCapability") || s.dock_status
@@ -768,6 +884,163 @@ export class MqttVacuumCard extends LitElement {
     canvas.map.zone,
     canvas.map.goto {
       cursor: crosshair;
+    }
+    .zone-box {
+      position: absolute;
+      box-sizing: border-box;
+      border: 2px dashed var(--primary-color);
+      background: color-mix(in srgb, var(--primary-color) 18%, transparent);
+      cursor: move;
+      touch-action: none;
+    }
+    .zone-label {
+      position: absolute;
+      left: 6px;
+      top: 4px;
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--primary-color);
+    }
+    .handle {
+      position: absolute;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: var(--card-background-color, #fff);
+      border: 2px solid var(--primary-color);
+      box-sizing: border-box;
+      touch-action: none;
+    }
+    .handle::after {
+      /* bigger invisible area so it's easy to grab with a finger */
+      content: "";
+      position: absolute;
+      inset: -14px;
+    }
+    .handle.tl {
+      left: -8px;
+      top: -8px;
+      cursor: nwse-resize;
+    }
+    .handle.br {
+      right: -8px;
+      bottom: -8px;
+      cursor: nwse-resize;
+    }
+    .handle.tr {
+      right: -8px;
+      top: -8px;
+      cursor: nesw-resize;
+    }
+    .handle.bl {
+      left: -8px;
+      bottom: -8px;
+      cursor: nesw-resize;
+    }
+    .zone-del {
+      position: absolute;
+      left: calc(50% - 14px);
+      top: -40px;
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      border: 0;
+      padding: 0;
+      background: var(--error-color, #db4437);
+      color: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      --mdc-icon-size: 18px;
+    }
+    .zone-del.below {
+      top: auto;
+      bottom: -40px;
+    }
+    .zone-del::after {
+      content: "";
+      position: absolute;
+      inset: -8px;
+    }
+    .options-wrap {
+      display: grid;
+      grid-template-rows: 0fr;
+      margin-top: -10px;
+      transition: grid-template-rows 0.25s ease, margin-top 0.25s ease;
+    }
+    .options-wrap.open {
+      grid-template-rows: 1fr;
+      margin-top: 0;
+    }
+    .options-wrap > .options {
+      min-height: 0;
+      overflow: hidden;
+    }
+    dialog.more {
+      border: 0;
+      padding: 0;
+      width: min(560px, calc(100vw - 32px));
+      max-height: calc(100vh - 64px);
+      border-radius: var(--ha-dialog-border-radius, 24px);
+      background: var(--ha-dialog-surface-background, var(--card-background-color, #fff));
+      color: var(--primary-text-color);
+      box-shadow: 0 8px 32px rgba(0, 0, 0, 0.35);
+    }
+    dialog.more[open] {
+      animation: dialog-in 0.2s ease-out;
+    }
+    dialog.more::backdrop {
+      background: rgba(0, 0, 0, 0.45);
+    }
+    @keyframes dialog-in {
+      from {
+        opacity: 0;
+        transform: translateY(16px) scale(0.98);
+      }
+    }
+    .dialog-body {
+      padding: 16px 20px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .close {
+      width: 44px;
+      height: 44px;
+      border: 0;
+      border-radius: 50%;
+      background: transparent;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .close:hover {
+      background: var(--mvh-fill);
+    }
+    @media (max-width: 600px) {
+      dialog.more {
+        width: 100vw;
+        max-width: 100vw;
+        height: 100%;
+        max-height: 100%;
+        margin: 0;
+        border-radius: 0;
+      }
+      /* keep clear of the iPhone notch / Dynamic Island and the home bar */
+      .dialog-body {
+        padding-top: max(16px, env(safe-area-inset-top));
+        padding-bottom: max(24px, env(safe-area-inset-bottom));
+        padding-left: max(20px, env(safe-area-inset-left));
+        padding-right: max(20px, env(safe-area-inset-right));
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .options-wrap {
+        transition: none;
+      }
+      dialog.more[open] {
+        animation: none;
+      }
     }
     .map-btn {
       position: absolute;
