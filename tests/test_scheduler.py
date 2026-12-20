@@ -1,0 +1,201 @@
+"""The scheduler inside Home Assistant: starting, presence, pausing and notifications."""
+
+import json
+
+import pytest
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_mqtt_message,
+    async_mock_service,
+)
+
+from homeassistant.core import HomeAssistant
+
+from custom_components.mqtt_vacuum_hub.const import DOMAIN, SCHEDULER
+
+from .conftest import map_payload
+
+pytestmark = pytest.mark.usefixtures("auto_enable_custom_integrations")
+
+BASE = "valetudo/RobotOne"
+THURSDAY = "2026-12-17"
+
+
+@pytest.fixture
+async def setup(hass: HomeAssistant, mqtt_mock, freezer):
+    freezer.move_to(f"{THURSDAY} 08:00:00-08:00")  # tests run in US/Pacific
+    hass.states.async_set("person.one", "home")
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Example Robot",
+        unique_id=BASE,
+        data={"prefix": "valetudo", "identifier": "RobotOne", "host": None},
+        options={"areas": {}, "known_segments": ["16", "17"]},
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    status(hass, "docked")
+    async_fire_mqtt_message(hass, f"{BASE}/MapData/segments", json.dumps({"16": "Kitchen", "17": "Living room"}))
+    async_fire_mqtt_message(hass, f"{BASE}/MapData/map-data", map_payload())
+    await hass.async_block_till_done()
+    calls = async_mock_service(hass, "notify", "phone")
+    return hass.data[SCHEDULER], entry, calls
+
+
+def status(hass, value):
+    async_fire_mqtt_message(hass, f"{BASE}/StatusStateAttribute/status", value)
+
+
+def published(mqtt_mock):
+    out = [(c.args[0], c.args[1]) for c in mqtt_mock.async_publish.call_args_list]
+    mqtt_mock.async_publish.reset_mock()
+    return out
+
+
+def weekly_plan(entry, **kw):
+    plan = {
+        "robot": entry.entry_id,
+        "name": "Kitchen and living room",
+        "repeat": {"type": "weekly", "days": [3]},  # Thursday
+        "rooms": ["16", "17"],
+        "window": {"start": "09:00", "end": "17:00"},
+        "presence": {"only_when_away": True, "on_return": "resume", "if_never_empty": "tomorrow"},
+        "notify": {
+            "reminder": {"enabled": True, "time": "08:30", "message": "Pick things up", "to": ["notify.phone"]},
+            "start": {"enabled": True, "message": "{robot} started: {rooms}", "to": ["notify.phone"]},
+            "end": {"enabled": True, "message": "Done in {time}", "to": ["notify.phone"]},
+        },
+    }
+    plan.update(kw)
+    return plan
+
+
+async def tick(hass, scheduler, freezer, when=None):
+    if when:
+        freezer.move_to(f"{THURSDAY} {when}:00-08:00")
+    await scheduler._async_tick()
+    await hass.async_block_till_done()
+
+
+async def test_waits_for_empty_house_pauses_and_resumes(hass, setup, freezer, mqtt_mock):
+    scheduler, entry, calls = setup
+    plan = await scheduler.async_save_plan(weekly_plan(entry))
+    published(mqtt_mock)
+
+    await tick(hass, scheduler, freezer, "08:40")
+    assert [c.data["message"] for c in calls] == ["Pick things up"]
+    assert scheduler.data["runs"][plan["id"]]["state"] == "waiting"
+
+    await tick(hass, scheduler, freezer, "10:00")  # someone's home: keep waiting
+    assert scheduler.data["runs"][plan["id"]]["state"] == "waiting"
+    assert published(mqtt_mock) == []
+
+    hass.states.async_set("person.one", "not_home")
+    await tick(hass, scheduler, freezer)
+    sent = published(mqtt_mock)
+    clean = [json.loads(p) for t, p in sent if t.endswith("MapSegmentationCapability/clean/set")]
+    assert clean and clean[0]["segment_ids"] == ["16", "17"]
+    assert calls[-1].data["message"] == "Example Robot started: Kitchen, Living room"
+    status(hass, "cleaning")
+    await hass.async_block_till_done()
+
+    # the robot finishes the kitchen, then someone comes home
+    scheduler.data["runs"][plan["id"]]["done_rooms"] = ["16"]
+    hass.states.async_set("person.one", "home")
+    await tick(hass, scheduler, freezer, "10:30")
+    assert ("valetudo/RobotOne/BasicControlCapability/operation/set", "HOME") in published(mqtt_mock)
+    status(hass, "returning")
+    status(hass, "docked")
+    await hass.async_block_till_done()
+    await tick(hass, scheduler, freezer)
+    assert scheduler.data["runs"][plan["id"]]["state"] == "paused"
+
+    # house empty again: continue with the room that's left
+    hass.states.async_set("person.one", "not_home")
+    await tick(hass, scheduler, freezer, "11:00")
+    clean = [json.loads(p) for t, p in published(mqtt_mock) if t.endswith("clean/set")]
+    assert clean[0]["segment_ids"] == ["17"]
+    status(hass, "cleaning")
+    await hass.async_block_till_done()
+    status(hass, "docked")
+    await hass.async_block_till_done()
+    await tick(hass, scheduler, freezer, "11:40")
+    assert scheduler.data["runs"][plan["id"]]["state"] == "done"
+    assert scheduler.data["last_done"][plan["id"]] == THURSDAY
+    assert calls[-1].data["message"].startswith("Done in")
+    snap = scheduler.snapshot()
+    day = next(d for d in snap["calendar"] if d["date"] == THURSDAY)
+    assert day["items"] == [{"plan": plan["id"], "status": "done", "detail": ""}]
+
+
+async def test_nobody_leaves_moves_to_tomorrow(hass, setup, freezer, mqtt_mock):
+    scheduler, entry, _ = setup
+    plan = await scheduler.async_save_plan(weekly_plan(entry, notify={}))
+    await tick(hass, scheduler, freezer, "12:00")
+    await tick(hass, scheduler, freezer, "17:05")
+    assert scheduler.data["runs"][plan["id"]]["state"] == "moved"
+    assert scheduler.data["moved"][plan["id"]] == "2026-12-18"
+    friday = next(d for d in scheduler.snapshot()["calendar"] if d["date"] == "2026-12-18")
+    assert friday["items"] == [{"plan": plan["id"], "status": "planned"}]
+
+
+async def test_run_anyway_at_latest_start(hass, setup, freezer, mqtt_mock):
+    scheduler, entry, _ = setup
+    presence = {"only_when_away": True, "on_return": "resume", "if_never_empty": "run_anyway"}
+    plan = await scheduler.async_save_plan(weekly_plan(entry, notify={}, presence=presence))
+    await tick(hass, scheduler, freezer, "12:00")
+    published(mqtt_mock)
+    await tick(hass, scheduler, freezer, "17:05")
+    assert scheduler.data["runs"][plan["id"]]["state"] == "running"
+    assert any(t.endswith("clean/set") for t, _ in published(mqtt_mock))
+    # it doesn't go home when someone is there: that's why it was forced
+    await tick(hass, scheduler, freezer, "17:10")
+    assert not any(p == "HOME" for _, p in published(mqtt_mock))
+
+
+async def test_vacuum_only_skipped_when_mopped(hass, setup, freezer, mqtt_mock):
+    scheduler, entry, _ = setup
+    nobody = {"only_when_away": False}
+    mop = await scheduler.async_save_plan(
+        weekly_plan(entry, notify={}, presence=nobody, rooms=[], mode={"operation_mode": "vacuum_and_mop"})
+    )
+    quick = await scheduler.async_save_plan(
+        weekly_plan(entry, notify={}, presence=nobody, mode={"operation_mode": "vacuum"}, skip_if_mopped=True)
+    )
+    await tick(hass, scheduler, freezer, "09:30")
+    assert scheduler.data["runs"][quick["id"]]["state"] == "skipped"
+    assert scheduler.data["runs"][mop["id"]]["state"] == "running"
+
+
+async def test_auto_off_and_resume_date(hass, setup, freezer, mqtt_mock):
+    scheduler, entry, _ = setup
+    plan = await scheduler.async_save_plan(weekly_plan(entry, notify={}, presence={"only_when_away": False}))
+    await scheduler.async_set_auto(False, "2026-12-24")
+    published(mqtt_mock)
+    await tick(hass, scheduler, freezer, "10:00")
+    assert plan["id"] not in scheduler.data["runs"]
+    assert published(mqtt_mock) == []
+    freezer.move_to("2026-12-24 08:00:00-08:00")
+    await scheduler._async_tick()
+    assert scheduler.data["auto"] is True
+
+
+async def test_websocket_schedule(hass, setup, hass_ws_client):
+    scheduler, entry, _ = setup
+    ws = await hass_ws_client(hass)
+    await ws.send_json({"id": 1, "type": f"{DOMAIN}/schedule/subscribe"})
+    assert (await ws.receive_json())["success"]
+    first = (await ws.receive_json())["event"]
+    assert first["plans"] == [] and len(first["calendar"]) == 21
+    assert first["robots"][0]["rooms"] == {"16": "Kitchen", "17": "Living room"}
+
+    await ws.send_json({"id": 2, "type": f"{DOMAIN}/schedule/save", "plan": weekly_plan(entry)})
+    saved = await ws.receive_json()
+    assert saved["success"] and saved["result"]["id"]
+    update = (await ws.receive_json())["event"]
+    assert update["plans"][0]["next"] == THURSDAY
+
+    await ws.send_json({"id": 3, "type": f"{DOMAIN}/schedule/save", "plan": {"robot": "nope"}})
+    err = await ws.receive_json()
+    assert not err["success"] and err["error"]["code"] == "schedule_failed"

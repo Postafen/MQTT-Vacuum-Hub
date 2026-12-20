@@ -12,7 +12,14 @@ A Home Assistant integration and dashboard cards for robot vacuums running [Vale
 
 - **Drive by hand with a joystick**, with a live view from any Home Assistant camera if you pick one (needs the robot's address, and a robot that supports manual control).
 
-Coming next: cleaning schedules with presence detection and notifications, and dock controls that are only available through Valetudo's web API.
+- **Schedule card**: cleaning plans for one or more vacuums in a Monday-first calendar, with done, skipped, moved and missed runs marked.
+- **Every N days or on weekdays**: "every 3 days whatever the weekday", "mop the kitchen on Fridays", "Monday and Thursday".
+- **Only when nobody is home**, with a choice of what happens when someone comes back, and what to do if the house never empties.
+- **No double cleaning**: a vacuum-only plan can skip rooms that a vacuum and mop plan cleans the same day.
+- **Notifications** per plan: a reminder on cleaning days (pick things up from the floor), and messages when cleaning starts and finishes, each sent to the phones you pick.
+- **Auto cleaning switch** to pause every plan, for example on holiday, with an optional date to turn back on.
+
+Coming next: dock controls that are only available through Valetudo's web API.
 
 ## Requirements
 
@@ -44,6 +51,24 @@ camera_entity: camera.hallway # optional: adds a camera view with a joystick for
 ```
 
 All options can also be set in the card's visual editor.
+
+## Schedule card
+
+```yaml
+type: custom:mqtt-schedule-card
+title: Cleaning             # optional
+robots: [<config entry id>] # optional; picked in the visual editor. Defaults to all robots.
+weeks: 3                    # optional: weeks in the calendar, 1 to 6
+```
+
+Plans are created and edited in the card and stored by the integration, so they run even when no dashboard is open, and every schedule card shows the same plans.
+
+How a plan runs:
+
+- It starts at the earliest start time, as long as the robot is docked or idle. A robot only runs one plan at a time.
+- With **only when nobody is home** it waits until all the people you watch (the cog in the card, by default everyone) are away. If someone comes home while it cleans, it can pause and finish later (only the rooms that are left), finish the room it's in, start over later, or keep cleaning.
+- If it can't start before the latest start time, it moves to the next day, cleans anyway, or is skipped, as you choose.
+- In messages, `{robot}`, `{plan}`, `{rooms}`, `{area}` and `{time}` are filled in.
 
 ## Actions
 

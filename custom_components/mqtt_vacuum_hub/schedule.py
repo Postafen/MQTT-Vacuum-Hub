@@ -1,0 +1,242 @@
+"""Pure scheduling rules: when plans are due, overlap skipping and the calendar.
+
+No Home Assistant imports, so the rules can be tested on their own. The
+runtime in scheduler.py decides *when* to act; this module decides *what*.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import date, timedelta
+from typing import Any
+
+MOP_MODES = ("vacuum_and_mop", "vacuum_then_mop")
+ON_RETURN = ("resume", "finish", "restart", "ignore")
+IF_NEVER_EMPTY = ("tomorrow", "run_anyway", "skip")
+
+# Day markers shown in the card's calendar
+PLANNED = "planned"
+DONE = "done"
+MISSED = "missed"
+SKIPPED = "skipped"  # skipped by the "mopped the same day" rule, or by you
+MOVED = "moved"  # tried, nobody left the house, moved to the next day
+WAITING = "waiting"  # today: waiting for its time window or an empty house
+RUNNING = "running"
+PAUSED = "paused"  # today: paused because someone came home
+STOPPED = "stopped"
+ERROR = "error"
+OFF = "off"  # auto cleaning is switched off
+
+
+def new_plan(robot: str, name: str = "New plan") -> dict[str, Any]:
+    """A plan with sensible defaults; the card edits a copy and saves it."""
+    return {
+        "id": uuid.uuid4().hex[:10],
+        "name": name,
+        "enabled": True,
+        "robot": robot,
+        "repeat": {"type": "interval", "every": 3, "start": None, "from_last_run": True},
+        "rooms": [],  # empty = whole home
+        "mode": {"operation_mode": None, "fan_speed": None, "water_usage": None, "iterations": 1},
+        "window": {"start": "09:00", "end": "18:00"},
+        "presence": {"only_when_away": False, "on_return": "resume", "if_never_empty": "tomorrow"},
+        "skip_if_mopped": False,
+        "notify": {
+            "reminder": {
+                "enabled": False,
+                "time": "07:30",
+                "message": "The vacuum runs today. Please pick things up from the floor.",
+                "to": [],
+            },
+            "start": {"enabled": False, "message": "{robot} started: {rooms}", "to": []},
+            "end": {"enabled": False, "message": "{robot} finished: {area} m² in {time}", "to": []},
+        },
+        "skip_next": False,
+    }
+
+
+def normalize_plan(plan: dict[str, Any]) -> dict[str, Any]:
+    """Fill in missing keys and clamp values, so stored and saved plans are always complete."""
+    base = new_plan(plan.get("robot", ""))
+    out = {**base, **{k: v for k, v in plan.items() if k in base}}
+    for key in ("repeat", "mode", "window", "presence"):
+        out[key] = {**base[key], **(plan.get(key) or {})}
+    out["notify"] = {
+        k: {**base["notify"][k], **((plan.get("notify") or {}).get(k) or {})} for k in base["notify"]
+    }
+    rep = out["repeat"]
+    if rep.get("type") not in ("interval", "weekly"):
+        rep["type"] = "interval"
+    rep["every"] = max(1, min(60, int(rep.get("every") or 1)))
+    rep["days"] = sorted({int(d) for d in rep.get("days") or [] if 0 <= int(d) <= 6})
+    out["mode"]["iterations"] = max(1, min(3, int(out["mode"].get("iterations") or 1)))
+    if out["presence"]["on_return"] not in ON_RETURN:
+        out["presence"]["on_return"] = "resume"
+    if out["presence"]["if_never_empty"] not in IF_NEVER_EMPTY:
+        out["presence"]["if_never_empty"] = "tomorrow"
+    out["rooms"] = [str(r) for r in out.get("rooms") or []]
+    out["name"] = str(out.get("name") or "Plan")[:60]
+    return out
+
+
+def parse_day(value: str | None) -> date | None:
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def is_due(plan: dict[str, Any], day: date, last_done: date | None, moved_to: date | None) -> bool:
+    """Is the plan scheduled to clean on this day?"""
+    if moved_to == day:
+        return True
+    rep = plan["repeat"]
+    if rep["type"] == "weekly":
+        return day.weekday() in rep.get("days", [])
+    every = rep["every"]
+    if rep.get("from_last_run") and last_done:
+        delta = (day - last_done).days
+        return delta > 0 and delta % every == 0
+    start = parse_day(rep.get("start")) or day
+    delta = (day - start).days
+    return delta >= 0 and delta % every == 0
+
+
+def operation_mode(plan: dict[str, Any]) -> str | None:
+    return (plan.get("mode") or {}).get("operation_mode")
+
+
+def effective_rooms(
+    plan: dict[str, Any], same_day: list[dict[str, Any]], all_rooms: list[str]
+) -> list[str] | None:
+    """Rooms this plan should actually clean on a day, or None if it's skipped.
+
+    A vacuum-only plan with skip_if_mopped drops the rooms that another plan
+    on the same robot vacuums *and* mops that day; if nothing is left, the
+    whole plan is skipped. An empty room list means the whole home.
+    """
+    rooms = list(plan["rooms"]) or list(all_rooms)
+    if not (plan.get("skip_if_mopped") and operation_mode(plan) == "vacuum"):
+        return plan["rooms"]
+    covered: set[str] = set()
+    for other in same_day:
+        if other["id"] == plan["id"] or other["robot"] != plan["robot"]:
+            continue
+        if operation_mode(other) in MOP_MODES:
+            if not other["rooms"]:  # whole home
+                return None
+            covered |= set(other["rooms"])
+    if not covered:
+        return plan["rooms"]
+    left = [r for r in rooms if r not in covered]
+    if not left:
+        return None
+    return left
+
+
+def future_due_days(
+    plan: dict[str, Any], first: date, last: date, last_done: date | None, moved_to: date | None
+) -> list[date]:
+    """Days from `first` to `last` the plan is expected to run, assuming each run happens."""
+    out = []
+    rep = plan["repeat"]
+    if rep["type"] == "interval" and rep.get("from_last_run") and last_done:
+        day = last_done + timedelta(days=rep["every"])
+        if moved_to and moved_to > last_done:
+            day = moved_to
+        while day < first:
+            day += timedelta(days=rep["every"])
+        while day <= last:
+            out.append(day)
+            day += timedelta(days=rep["every"])
+        return out
+    day = first
+    while day <= last:
+        if is_due(plan, day, None, moved_to):
+            out.append(day)
+        day += timedelta(days=1)
+    return out
+
+
+def calendar(
+    plans: list[dict[str, Any]],
+    *,
+    today: date,
+    weeks: int,
+    last_done: dict[str, str],
+    moved: dict[str, str],
+    history: list[dict[str, Any]],
+    today_runs: dict[str, dict[str, Any]],
+    rooms_by_robot: dict[str, list[str]],
+    auto: bool,
+) -> list[dict[str, Any]]:
+    """Calendar from Monday of this week, `weeks` weeks long.
+
+    Each day is {"date": "YYYY-MM-DD", "items": [{"plan": id, "status": ...}]}.
+    Past days come from history, today from the live runs, the future from
+    the plan rules.
+    """
+    start = today - timedelta(days=today.weekday())
+    end = start + timedelta(days=7 * weeks - 1)
+    by_day: dict[date, list[dict[str, Any]]] = {start + timedelta(days=i): [] for i in range(7 * weeks)}
+
+    for entry in history:
+        d = parse_day(entry.get("date"))
+        if d and start <= d < today:
+            by_day[d].append({"plan": entry["plan"], "status": entry["result"], "detail": entry.get("detail") or ""})
+
+    enabled = [p for p in plans if p.get("enabled")]
+    for plan in plans:
+        run = today_runs.get(plan["id"])
+        if run:
+            by_day[today].append({"plan": plan["id"], "status": run["state"], "detail": run.get("detail") or ""})
+
+    # future (and today, if nothing has happened yet)
+    expected: dict[date, list[dict[str, Any]]] = {}
+    for plan in enabled:
+        days = future_due_days(
+            plan, today, end, parse_day(last_done.get(plan["id"])), parse_day(moved.get(plan["id"]))
+        )
+        for i, d in enumerate(days):
+            if d == today and plan["id"] in today_runs:
+                continue
+            expected.setdefault(d, []).append({"plan": plan, "first": i == 0})
+    for d, items in expected.items():
+        same_day = [it["plan"] for it in items]
+        for it in items:
+            plan = it["plan"]
+            item: dict[str, Any] = {"plan": plan["id"], "status": PLANNED}
+            if not auto:
+                item["status"] = OFF
+            elif it["first"] and plan.get("skip_next"):
+                item.update(status=SKIPPED, detail="Skipped by you")
+            elif effective_rooms(plan, same_day, rooms_by_robot.get(plan["robot"], [])) is None:
+                item.update(status=SKIPPED, detail="Another plan vacuums and mops these rooms that day")
+            by_day[d].append(item)
+
+    return [{"date": d.isoformat(), "items": items} for d, items in sorted(by_day.items())]
+
+
+def next_run_text(
+    plan: dict[str, Any], today: date, last_done: date | None, moved_to: date | None
+) -> str | None:
+    """The next day this plan runs, as an ISO date, looking up to 60 days ahead."""
+    days = future_due_days(plan, today, today + timedelta(days=60), last_done, moved_to)
+    if plan.get("skip_next") and days:
+        days = days[1:]
+    return days[0].isoformat() if days else None
+
+
+def format_message(template: str, **values: Any) -> str:
+    """Fill {robot}, {plan}, {rooms}, {area}, {time}; unknown placeholders stay as they are."""
+
+    class Keep(dict):
+        def __missing__(self, key: str) -> str:
+            return "{" + key + "}"
+
+    try:
+        return template.format_map(Keep(**{k: ("" if v is None else v) for k, v in values.items()}))
+    except (ValueError, IndexError):
+        return template

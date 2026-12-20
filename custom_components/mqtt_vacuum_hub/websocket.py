@@ -10,7 +10,7 @@ from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
-from .const import DOMAIN, SIGNAL_ROBOTS_CHANGED
+from .const import DOMAIN, SCHEDULER, SIGNAL_ROBOTS_CHANGED
 from .valetudo import CHANGED_MAP, CHANGED_SEGMENTS, CommandError
 
 
@@ -24,6 +24,17 @@ def async_register_websocket(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_subscribe)
     websocket_api.async_register_command(hass, ws_command)
     websocket_api.async_register_command(hass, ws_manual)
+    for cmd in (
+        ws_schedule_subscribe,
+        ws_schedule_save,
+        ws_schedule_delete,
+        ws_schedule_enable,
+        ws_schedule_skip,
+        ws_schedule_auto,
+        ws_schedule_settings,
+        ws_schedule_run,
+    ):
+        websocket_api.async_register_command(hass, cmd)
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/robots"})
@@ -141,3 +152,125 @@ async def ws_manual(
         connection.send_error(msg["id"], "invalid_command", str(err))
         return
     connection.send_result(msg["id"])
+
+
+# ------------------------------------------------------------------ schedule
+
+
+def _scheduler(hass: HomeAssistant):
+    return hass.data[SCHEDULER]
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/schedule/subscribe", vol.Optional("weeks", default=3): vol.All(int, vol.Range(1, 6))}
+)
+@callback
+def ws_schedule_subscribe(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    """Stream the schedule (plans, calendar, settings) to a card."""
+    scheduler = _scheduler(hass)
+    msg_id = msg["id"]
+    pending = {"handle": None}
+
+    @callback
+    def send(*_args: Any) -> None:
+        pending["handle"] = None
+        connection.send_message(websocket_api.event_message(msg_id, scheduler.snapshot(msg["weeks"])))
+
+    @callback
+    def changed() -> None:
+        # bundle bursts of changes into one message
+        if pending["handle"] is None:
+            pending["handle"] = hass.loop.call_soon(send)
+
+    unsub_sched = scheduler.add_listener(changed)
+    unsub_robots = async_dispatcher_connect(hass, SIGNAL_ROBOTS_CHANGED, changed)
+
+    @callback
+    def unsub() -> None:
+        unsub_sched()
+        unsub_robots()
+        if pending["handle"]:
+            pending["handle"].cancel()
+
+    connection.subscriptions[msg_id] = unsub
+    connection.send_result(msg_id)
+    send()
+
+
+def _schedule_handler(func):
+    """Run a scheduler call and turn its errors into websocket errors."""
+
+    @websocket_api.async_response
+    async def handler(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+        try:
+            result = await func(_scheduler(hass), msg)
+        except CommandError as err:
+            connection.send_error(msg["id"], "schedule_failed", str(err))
+            return
+        connection.send_result(msg["id"], result)
+
+    return handler
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/schedule/save", vol.Required("plan"): dict}
+)
+@_schedule_handler
+async def ws_schedule_save(scheduler, msg):
+    return await scheduler.async_save_plan(msg["plan"])
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/schedule/delete", vol.Required("plan_id"): str}
+)
+@_schedule_handler
+async def ws_schedule_delete(scheduler, msg):
+    await scheduler.async_delete_plan(msg["plan_id"])
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/schedule/enable", vol.Required("plan_id"): str, vol.Required("enabled"): bool}
+)
+@_schedule_handler
+async def ws_schedule_enable(scheduler, msg):
+    await scheduler.async_set_enabled(msg["plan_id"], msg["enabled"])
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/schedule/skip_next", vol.Required("plan_id"): str, vol.Required("skip"): bool}
+)
+@_schedule_handler
+async def ws_schedule_skip(scheduler, msg):
+    await scheduler.async_skip_next(msg["plan_id"], msg["skip"])
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/schedule/auto",
+        vol.Required("on"): bool,
+        vol.Optional("resume"): vol.Any(None, str),
+    }
+)
+@_schedule_handler
+async def ws_schedule_auto(scheduler, msg):
+    await scheduler.async_set_auto(msg["on"], msg.get("resume"))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/schedule/settings",
+        vol.Required("people"): [str],
+        vol.Required("recipients"): [dict],
+    }
+)
+@_schedule_handler
+async def ws_schedule_settings(scheduler, msg):
+    await scheduler.async_set_settings(msg["people"], msg["recipients"])
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/schedule/run_now", vol.Required("plan_id"): str}
+)
+@_schedule_handler
+async def ws_schedule_run(scheduler, msg):
+    await scheduler.async_run_now(msg["plan_id"])

@@ -11,7 +11,8 @@ from homeassistant.components import mqtt
 from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.dispatcher import async_dispatcher_send
@@ -24,9 +25,11 @@ from .const import (
     FRONTEND_URL,
     SERVICE_CLEAN_AREA,
     SERVICE_CLEAN_SEGMENTS,
+    SCHEDULER,
     SIGNAL_ROBOTS_CHANGED,
 )
 from .robot import Robot
+from .scheduler import Scheduler
 from .valetudo import CommandError
 from .websocket import async_register_websocket
 
@@ -61,6 +64,16 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     robots(hass)
     await _async_register_frontend(hass)
     async_register_websocket(hass)
+
+    scheduler = Scheduler(hass)
+    hass.data[SCHEDULER] = scheduler
+    await scheduler.async_start()
+
+    @callback
+    def _stop(_event: Event) -> None:
+        scheduler.async_stop()
+
+    hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _stop)
 
     async def clean_area(call: ServiceCall) -> None:
         params = {k: v for k, v in call.data.items() if k != "area_id"}

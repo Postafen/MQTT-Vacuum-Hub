@@ -499,3 +499,22 @@ def manual_request(
             return None
         return path, {"action": "move", "movementCommand": cmd}
     raise CommandError("This robot can't be driven by hand")
+
+
+def robot_segment(compact: dict[str, Any] | None) -> str | None:
+    """The room (segment id) the robot is in on a compact map, if any."""
+    if not compact:
+        return None
+    pos = next((e for e in compact.get("entities", []) if e.get("type") == "robot_position"), None)
+    if not pos or len(pos.get("points") or []) < 2:
+        return None
+    ps = compact.get("pixelSize") or 5
+    x, y = int(pos["points"][0] // ps), int(pos["points"][1] // ps)
+    for layer in compact.get("layers", []):
+        if layer.get("type") != "segment" or layer.get("segmentId") is None:
+            continue
+        p = layer.get("pixels") or []
+        for i in range(0, len(p) - 2, 3):
+            if p[i + 1] == y and p[i] <= x < p[i] + p[i + 2]:
+                return str(layer["segmentId"])
+    return None

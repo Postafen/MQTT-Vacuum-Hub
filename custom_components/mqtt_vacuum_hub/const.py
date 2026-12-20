@@ -18,3 +18,5 @@ SERVICE_CLEAN_AREA = "clean_area"
 SERVICE_CLEAN_SEGMENTS = "clean_segments"
 
 SIGNAL_ROBOTS_CHANGED = f"{DOMAIN}_robots_changed"
+
+SCHEDULER = f"{DOMAIN}_scheduler"

@@ -11,6 +11,7 @@ from custom_components.mqtt_vacuum_hub.valetudo import (
     consumable_lifetimes,
     manual_request,
     match_segments_to_areas,
+    robot_segment,
 )
 
 from .conftest import map_payload
@@ -171,3 +172,13 @@ def test_manual_request_high_res_and_simple():
         manual_request([], "enable")
     with pytest.raises(CommandError):
         manual_request(hi, "dance")
+
+
+def test_robot_segment():
+    s = RobotState()
+    s.handle_message("MapData/map-data", map_payload())
+    # robot at (150, 150) cm = pixel (30, 30): inside Kitchen (x 11..34)
+    assert robot_segment(s.map) == "16"
+    s.map["entities"][0]["points"] = [250, 150]  # pixel 50 -> Living room
+    assert robot_segment(s.map) == "17"
+    assert robot_segment(None) is None

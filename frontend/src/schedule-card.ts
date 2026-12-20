@@ -1,0 +1,1639 @@
+import { LitElement, html, css, nothing, type PropertyValues, type TemplateResult } from "lit";
+import { presetLabel } from "./labels";
+import type { Hass } from "./types";
+import type { DayItem, NotifyCfg, Plan, PlanView, Schedule, ScheduleCardConfig, ScheduleRobot } from "./schedule-types";
+
+const WD = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const COLORS = ["var(--primary-color)", "#ffb74d", "#ce93d8", "#81c784", "#4db6ac", "#f06292", "#a1887f", "#90a4ae"];
+
+const STATUS: Record<string, string> = {
+  planned: "Planned",
+  done: "Done",
+  missed: "Missed",
+  skipped: "Skipped",
+  moved: "Moved to the next day",
+  waiting: "Waiting",
+  running: "Cleaning now",
+  paused: "Paused, someone came home",
+  stopped: "Stopped",
+  error: "Error",
+  off: "Off, auto cleaning is off",
+};
+
+const ON_RETURN: [string, string, string][] = [
+  ["resume", "Pause, dock, and finish later", "Goes home now. When everyone has left again it cleans only the rooms that are left."],
+  ["finish", "Finish this room, then dock", "The rest is cleaned next time the house is empty."],
+  ["restart", "Stop, dock, and start over later", "Runs the whole plan again once the house is empty."],
+  ["ignore", "Keep cleaning", "People at home only matter for starting."],
+];
+
+const NOTIFY: [keyof Plan["notify"], string, string][] = [
+  ["reminder", "Reminder on cleaning days", "So floors can be cleared before it starts"],
+  ["start", "Cleaning started", "When the robot leaves the dock"],
+  ["end", "Cleaning finished or stopped", "Also if it stops with an error"],
+];
+
+function parseDate(iso: string): Date {
+  const [y, m, d] = iso.split("-").map(Number);
+  return new Date(y, m - 1, d);
+}
+
+function dayName(iso: string, today?: string): string {
+  const d = parseDate(iso);
+  const name = `${WD[(d.getDay() + 6) % 7]} ${d.getDate()} ${MONTHS[d.getMonth()]}`;
+  if (today && iso === today) return `Today, ${name}`;
+  if (today) {
+    const t = parseDate(today);
+    t.setDate(t.getDate() + 1);
+    if (t.getTime() === d.getTime()) return `Tomorrow, ${name}`;
+  }
+  return name;
+}
+
+function clone<T>(v: T): T {
+  return JSON.parse(JSON.stringify(v));
+}
+
+function serviceLabel(service: string): string {
+  const name = service.replace(/^notify\./, "");
+  if (name === "persistent_notification") return "HA notification";
+  return name
+    .replace(/^mobile_app_/, "")
+    .replace(/_/g, " ")
+    .replace(/^./, (c) => c.toUpperCase());
+}
+
+export class MqttScheduleCard extends LitElement {
+  static properties = {
+    hass: { attribute: false },
+    _config: { state: true },
+    _data: { state: true },
+    _error: { state: true },
+    _day: { state: true },
+    _filter: { state: true },
+    _draft: { state: true },
+    _draftErr: { state: true },
+    _dialog: { state: true },
+    _confirmDelete: { state: true },
+    _busy: { state: true },
+  };
+
+  hass?: Hass;
+  private _config?: ScheduleCardConfig;
+  private _data?: Schedule;
+  private _error?: string;
+  private _day?: string;
+  private _filter = "all";
+  private _draft?: Plan;
+  private _draftErr?: string;
+  private _dialog: "" | "edit" | "settings" = "";
+  private _confirmDelete = false;
+  private _busy = "";
+  private _unsub?: Promise<() => void>;
+
+  static getConfigElement() {
+    return document.createElement("mqtt-schedule-card-editor");
+  }
+
+  static getStubConfig() {
+    return { weeks: 3 };
+  }
+
+  setConfig(config: ScheduleCardConfig) {
+    this._config = { weeks: 3, ...config };
+    if (this._unsub) {
+      this._unsubscribe();
+      if (this.isConnected) this._subscribe();
+    }
+  }
+
+  getCardSize() {
+    return 8;
+  }
+
+  getGridOptions() {
+    return { columns: 12, min_columns: 6 };
+  }
+
+  connectedCallback() {
+    super.connectedCallback();
+    if (this.hass && !this._unsub) this._subscribe();
+  }
+
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    this._unsubscribe();
+  }
+
+  protected willUpdate(changed: PropertyValues) {
+    if (changed.has("hass") && this.hass && !this._unsub && this.isConnected) this._subscribe();
+  }
+
+  protected updated() {
+    const dlg = this.renderRoot.querySelector<HTMLDialogElement>("dialog");
+    if (dlg && this._dialog && !dlg.open) {
+      dlg.classList.remove("closing");
+      dlg.showModal();
+    }
+  }
+
+  private _subscribe() {
+    if (!this.hass) return;
+    this._unsub = this.hass.connection.subscribeMessage<Schedule>(
+      (msg) => {
+        this._data = msg;
+        this._error = undefined;
+      },
+      { type: "mqtt_vacuum_hub/schedule/subscribe", weeks: this._config?.weeks ?? 3 },
+    );
+    this._unsub.catch((err) => {
+      this._error = err?.message ?? String(err);
+      this._unsub = undefined;
+    });
+  }
+
+  private _unsubscribe() {
+    this._unsub?.then((u) => u()).catch(() => undefined);
+    this._unsub = undefined;
+  }
+
+  private async _ws(msg: Record<string, unknown>, busy = ""): Promise<unknown> {
+    if (!this.hass) return;
+    this._busy = busy;
+    try {
+      return await this.hass.callWS({ ...msg, type: `mqtt_vacuum_hub/schedule/${msg.type}` });
+    } finally {
+      this._busy = "";
+    }
+  }
+
+  private _toast(message: string) {
+    this.dispatchEvent(new CustomEvent("hass-notification", { detail: { message }, bubbles: true, composed: true }));
+  }
+
+  // ------------------------------------------------------------ helpers
+
+  private get _robots(): ScheduleRobot[] {
+    const all = this._data?.robots ?? [];
+    const pick = this._config?.robots;
+    return pick?.length ? all.filter((r) => pick.includes(r.entry_id)) : all;
+  }
+
+  private get _plans(): PlanView[] {
+    const ids = new Set(this._robots.map((r) => r.entry_id));
+    return (this._data?.plans ?? []).filter((p) => ids.has(p.robot));
+  }
+
+  private _color(planId: string): string {
+    const i = (this._data?.plans ?? []).findIndex((p) => p.id === planId);
+    return COLORS[(i < 0 ? 0 : i) % COLORS.length];
+  }
+
+  private _robot(id: string): ScheduleRobot | undefined {
+    return this._data?.robots.find((r) => r.entry_id === id);
+  }
+
+  private _roomNames(plan: Plan, rooms?: string[] | null): string {
+    const robot = this._robot(plan.robot);
+    const list = rooms ?? plan.rooms;
+    if (!list.length) return "Whole home";
+    return list.map((r) => robot?.rooms[r] ?? `Room ${r}`).join(", ");
+  }
+
+  private _rule(plan: Plan): string {
+    const parts: string[] = [];
+    if (this._robots.length > 1) parts.push(this._robot(plan.robot)?.name ?? "");
+    const r = plan.repeat;
+    if (r.type === "interval") parts.push(r.every === 1 ? "Every day" : `Every ${r.every} days`);
+    else parts.push(r.days.length === 7 ? "Every day" : r.days.map((d) => WD[d]).join(", "));
+    if (plan.mode.operation_mode) parts.push(presetLabel(plan.mode.operation_mode));
+    parts.push(this._roomNames(plan));
+    if (plan.presence.only_when_away) parts.push("when nobody's home");
+    return parts.filter(Boolean).join(" · ");
+  }
+
+  private _nextText(plan: PlanView): string {
+    if (!plan.enabled) return "Off";
+    if (!this._data?.auto) return "Paused, auto cleaning is off";
+    const run = plan.today;
+    if (run?.state === "running") return "Cleaning now";
+    if (run?.state === "paused") return "Paused, continues when the house is empty";
+    if (run?.state === "waiting") {
+      const someoneHome = plan.presence.only_when_away && this._data.someone_home;
+      return someoneHome
+        ? `Today, waiting for an empty house until ${plan.window.end}`
+        : `Today, ${plan.window.start}–${plan.window.end}`;
+    }
+    const done = run && ["done", "skipped", "missed", "moved", "error"].includes(run.state)
+      ? `Today: ${STATUS[run.state]?.toLowerCase()} · `
+      : "";
+    if (!plan.next) return `${done}Nothing planned`;
+    return `${done}Next: ${dayName(plan.next, this._data.today)}${plan.skip_next ? " (next one skipped)" : ""}`;
+  }
+
+  private _peopleHome(): string[] {
+    if (!this.hass || !this._data) return [];
+    return this._data.people_used
+      .filter((p) => this.hass!.states[p]?.state === "home")
+      .map((p) => String(this.hass!.states[p]?.attributes.friendly_name ?? p));
+  }
+
+  // ------------------------------------------------------------ render
+
+  protected render() {
+    if (!this._config || !this.hass) return nothing;
+    if (this._error)
+      return html`<ha-card><div class="msg">Couldn't load the schedule: ${this._error}<br />Is MQTT Vacuum Hub installed and set up?</div></ha-card>`;
+    if (!this._data) return html`<ha-card><div class="msg">Loading…</div></ha-card>`;
+    const d = this._data;
+    if (!d.robots.length)
+      return html`<ha-card><div class="msg">No robots yet. Add one under Settings → Devices & services.</div></ha-card>`;
+    const plans = this._plans;
+    const on = plans.filter((p) => p.enabled).length;
+    const robots = this._robots;
+    return html`
+      <ha-card>
+        <div class="header">
+          <div class="icon"><ha-icon icon="mdi:calendar-clock"></ha-icon></div>
+          <div class="title">
+            <div class="name">${this._config.title || "Cleaning schedule"}</div>
+            <div class="sub">
+              ${robots.length > 1 ? `${robots.length} vacuums · ` : ""}${plans.length
+                ? `${on} of ${plans.length} plan${plans.length === 1 ? "" : "s"} on`
+                : "No plans yet"}
+            </div>
+          </div>
+          <button class="square" aria-label="Schedule settings" title="Who to watch at home" @click=${() => this._open("settings")}>
+            <ha-icon icon="mdi:cog-outline"></ha-icon>
+          </button>
+          <button class="square" aria-label="New plan" title="New plan" @click=${() => this._newPlan()}>
+            <ha-icon icon="mdi:plus"></ha-icon>
+          </button>
+        </div>
+
+        ${this._renderAuto()} ${this._renderToday()}
+        ${robots.length > 1
+          ? html`<div class="chips">
+              ${[["all", "All vacuums"], ...robots.map((r) => [r.entry_id, r.name])].map(
+                ([id, label]) =>
+                  html`<button class="chip ${this._filter === id ? "on" : ""}" aria-pressed=${this._filter === id} @click=${() => (this._filter = id)}>
+                    ${label}
+                  </button>`,
+              )}
+            </div>`
+          : nothing}
+        ${this._renderCalendar()} ${this._renderPlans()}
+      </ha-card>
+      ${this._renderDialog()}
+    `;
+  }
+
+  private _renderAuto() {
+    const d = this._data!;
+    return html`
+      <div class="auto ${d.auto ? "" : "off"}">
+        <div class="grow">
+          <div class="row-title">Auto cleaning</div>
+          <div class="row-sub">
+            ${d.auto
+              ? "On · plans run as scheduled"
+              : d.auto_resume
+                ? `Off · turns back on ${dayName(d.auto_resume, d.today)}`
+                : "Off · nothing starts on its own"}
+          </div>
+        </div>
+        <ha-switch
+          aria-label="Auto cleaning"
+          .checked=${d.auto}
+          @change=${(e: Event) => this._ws({ type: "auto", on: (e.target as HTMLInputElement).checked })}
+        ></ha-switch>
+      </div>
+      ${d.auto
+        ? nothing
+        : html`<div class="resume">
+            <label for="resume">Turn back on automatically</label>
+            <input
+              id="resume"
+              type="date"
+              min=${d.today}
+              .value=${d.auto_resume ?? ""}
+              @change=${(e: Event) => this._ws({ type: "auto", on: false, resume: (e.target as HTMLInputElement).value || null })}
+            />
+          </div>`}
+    `;
+  }
+
+  private _renderToday() {
+    const d = this._data!;
+    if (!d.auto) return nothing;
+    const plans = this._plans;
+    const running = plans.find((p) => p.today?.state === "running");
+    if (running) {
+      return html`<div class="banner info">
+        <ha-icon icon="mdi:robot-vacuum"></ha-icon>
+        <div class="grow">
+          <div class="banner-title">Cleaning now: ${running.name}</div>
+          <div class="banner-sub">${this._robot(running.robot)?.name} · ${this._roomNames(running, running.today?.rooms ?? null)}</div>
+        </div>
+      </div>`;
+    }
+    const paused = plans.find((p) => p.today?.state === "paused");
+    const waiting = plans.find((p) => p.today?.state === "waiting" && p.presence.only_when_away && d.someone_home);
+    const plan = paused ?? waiting;
+    if (!plan) return nothing;
+    const home = this._peopleHome();
+    const who = home.length ? `${home.join(" and ")} ${home.length === 1 ? "is" : "are"} home. ` : "";
+    return html`<div class="banner warn">
+      <ha-icon icon="mdi:account-multiple-outline"></ha-icon>
+      <div class="grow">
+        <div class="banner-title">${paused ? "Paused: someone came home" : "Today: waiting for an empty house"}</div>
+        <div class="banner-sub">
+          ${who}"${plan.name}" ${paused ? "continues" : "starts"} when everyone has left, until ${plan.window.end}.
+        </div>
+      </div>
+    </div>`;
+  }
+
+  private _visible(item: DayItem): boolean {
+    const plan = this._plans.find((p) => p.id === item.plan);
+    if (!plan) return false;
+    return this._filter === "all" || plan.robot === this._filter;
+  }
+
+  private _renderMark(item: DayItem) {
+    const col = this._color(item.plan);
+    if (item.status === "missed" || item.status === "error")
+      return html`<ha-icon class="mark-icon" icon="mdi:alert" style="color:var(--warning-color, #ffa600)"></ha-icon>`;
+    if (item.status === "moved")
+      return html`<ha-icon class="mark-icon" icon="mdi:arrow-right" style="color:${col}"></ha-icon>`;
+    const hollow = ["skipped", "off", "paused", "stopped"].includes(item.status);
+    const faded = item.status === "done";
+    const pulse = item.status === "running";
+    return html`<span
+      class="dot ${pulse ? "pulse" : ""}"
+      style="border-color:${col};background:${hollow ? "transparent" : col};opacity:${faded ? 0.45 : 1}"
+    ></span>`;
+  }
+
+  private _renderCalendar() {
+    const d = this._data!;
+    const day = this._day ?? d.today;
+    const sel = d.calendar.find((c) => c.date === day);
+    const items = (sel?.items ?? []).filter((i) => this._visible(i));
+    return html`
+      <div class="cal ${d.auto ? "" : "dim"}">
+        <div class="grid">
+          ${WD.map((w) => html`<span class="wd">${w}</span>`)}
+          ${d.calendar.map((c) => {
+            const past = c.date < d.today;
+            const marks = c.items.filter((i) => this._visible(i));
+            return html`<button
+              class="day ${c.date === day ? "sel" : ""} ${c.date === d.today ? "today" : ""} ${past ? "past" : ""}"
+              aria-label=${dayName(c.date)}
+              aria-pressed=${c.date === day}
+              @click=${() => (this._day = c.date)}
+            >
+              <span class="num">${parseDate(c.date).getDate()}</span>
+              <span class="marks">${marks.slice(0, 4).map((m) => this._renderMark(m))}</span>
+            </button>`;
+          })}
+        </div>
+        <div class="legend">
+          <span><span class="dot" style="background:var(--primary-color);border-color:var(--primary-color)"></span>Planned</span>
+          <span><span class="dot" style="background:var(--primary-color);border-color:var(--primary-color);opacity:.45"></span>Done</span>
+          <span><span class="dot" style="border-color:var(--primary-color)"></span>Skipped</span>
+          <span><ha-icon class="mark-icon" icon="mdi:arrow-right"></ha-icon>Moved</span>
+          <span><ha-icon class="mark-icon" icon="mdi:alert" style="color:var(--warning-color, #ffa600)"></ha-icon>Missed</span>
+        </div>
+        <div class="dayinfo">
+          <div class="dayinfo-title">${dayName(day, d.today)}</div>
+          ${items.length
+            ? items.map((it) => {
+                const plan = this._plans.find((p) => p.id === it.plan)!;
+                const bad = ["missed", "error"].includes(it.status);
+                return html`<div class="item">
+                  <span class="dot solid" style="background:${this._color(it.plan)};border-color:${this._color(it.plan)}"></span>
+                  <span class="grow">${plan.name}${this._robots.length > 1 ? html` · ${this._robot(plan.robot)?.name}` : nothing}</span>
+                  <span class="st ${bad ? "bad" : it.status === "done" ? "ok" : ""}" title=${it.detail ?? ""}
+                    >${STATUS[it.status] ?? it.status}${it.detail && it.status !== "done" ? html`<br /><small>${it.detail}</small>` : nothing}</span
+                  >
+                </div>`;
+              })
+            : html`<div class="item muted">Nothing planned</div>`}
+        </div>
+      </div>
+    `;
+  }
+
+  private _renderPlans() {
+    const plans = this._plans.filter((p) => this._filter === "all" || p.robot === this._filter);
+    if (!plans.length)
+      return html`<button class="empty" @click=${() => this._newPlan()}>
+        <ha-icon icon="mdi:calendar-plus"></ha-icon>
+        <span>Add your first plan</span>
+      </button>`;
+    return html`<div class="plans">
+      ${plans.map((p) => {
+        const live = p.today && ["running", "waiting", "paused"].includes(p.today.state);
+        return html`<div class="plan ${p.enabled && this._data!.auto ? "" : "dim"}">
+          <div class="plan-top">
+            <span class="dot solid big" style="background:${this._color(p.id)};border-color:${this._color(p.id)}"></span>
+            <button class="plan-main" @click=${() => this._edit(p)} aria-label="Edit ${p.name}">
+              <div class="plan-name">${p.name}</div>
+              <div class="plan-rule">${this._rule(p)}</div>
+            </button>
+            <ha-switch
+              aria-label="${p.name} on"
+              .checked=${p.enabled}
+              @change=${(e: Event) => this._ws({ type: "enable", plan_id: p.id, enabled: (e.target as HTMLInputElement).checked })}
+            ></ha-switch>
+          </div>
+          <div class="plan-bottom">
+            <span class="grow next">${this._nextText(p)}</span>
+            <button
+              class="small"
+              ?disabled=${this._busy === p.id || p.today?.state === "running"}
+              @click=${() => this._runNow(p)}
+            >
+              Run now
+            </button>
+            <button
+              class="small ${p.skip_next ? "on" : ""}"
+              ?disabled=${!p.enabled || (!p.next && !live)}
+              @click=${() => this._ws({ type: "skip_next", plan_id: p.id, skip: !p.skip_next })}
+            >
+              ${p.skip_next ? "Don't skip" : "Skip next"}
+            </button>
+          </div>
+        </div>`;
+      })}
+    </div>`;
+  }
+
+  // ------------------------------------------------------------ actions
+
+  private async _runNow(p: PlanView) {
+    try {
+      await this._ws({ type: "run_now", plan_id: p.id }, p.id);
+      this._toast(`Started "${p.name}"`);
+    } catch (err) {
+      this._toast((err as Error).message ?? String(err));
+    }
+  }
+
+  private _newPlan() {
+    if (!this._data) return;
+    const robot = this._filter !== "all" ? this._filter : this._robots[0]?.entry_id;
+    const plan = clone(this._data.new_plan);
+    plan.robot = robot ?? plan.robot;
+    plan.repeat.start = this._data.today;
+    const modes = this._robot(plan.robot)?.modes ?? [];
+    if (modes.includes("vacuum")) plan.mode.operation_mode = "vacuum";
+    plan.id = "";
+    plan.name = "";
+    this._draft = plan;
+    this._open("edit");
+  }
+
+  private _edit(p: PlanView) {
+    const { next: _n, today: _t, ...plan } = p;
+    this._draft = clone(plan as Plan);
+    this._open("edit");
+  }
+
+  private _open(which: "edit" | "settings") {
+    this._draftErr = undefined;
+    this._confirmDelete = false;
+    this._dialog = which;
+  }
+
+  private _close() {
+    const dlg = this.renderRoot.querySelector<HTMLDialogElement>("dialog");
+    if (!dlg || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      dlg?.close();
+      this._dialog = "";
+      return;
+    }
+    dlg.classList.add("closing");
+    let finished = false;
+    const done = () => {
+      if (finished) return;
+      finished = true;
+      dlg.classList.remove("closing");
+      dlg.close();
+      this._dialog = "";
+    };
+    dlg.addEventListener("animationend", done, { once: true });
+    setTimeout(done, 400);
+  }
+
+  private async _save() {
+    if (!this._draft) return;
+    const plan = clone(this._draft);
+    if (!plan.id) delete (plan as Partial<Plan>).id;
+    if (!plan.name.trim()) plan.name = this._roomNames(plan);
+    try {
+      await this._ws({ type: "save", plan }, "save");
+      this._close();
+    } catch (err) {
+      this._draftErr = (err as Error).message ?? String(err);
+    }
+  }
+
+  private async _delete() {
+    if (!this._draft?.id) return;
+    if (!this._confirmDelete) {
+      this._confirmDelete = true;
+      return;
+    }
+    await this._ws({ type: "delete", plan_id: this._draft.id });
+    this._close();
+  }
+
+  private _set(mut: (p: Plan) => void) {
+    if (!this._draft) return;
+    const p = clone(this._draft);
+    mut(p);
+    this._draft = p;
+  }
+
+  // ------------------------------------------------------------ dialogs
+
+  private _renderDialog() {
+    if (!this._dialog) return nothing;
+    return html`<dialog
+      @cancel=${(e: Event) => {
+        e.preventDefault();
+        this._close();
+      }}
+      @click=${(e: MouseEvent) => e.target === e.currentTarget && this._close()}
+    >
+      <div class="dialog-body">${this._dialog === "edit" ? this._renderEditor() : this._renderSettings()}</div>
+    </dialog>`;
+  }
+
+  private _dlgHeader(title: string) {
+    return html`<div class="dlg-header">
+      <button class="close" aria-label="Close" @click=${() => this._close()}><ha-icon icon="mdi:close"></ha-icon></button>
+      <div class="dlg-title">${title}</div>
+    </div>`;
+  }
+
+  private _renderSettings() {
+    const d = this._data!;
+    const persons = Object.keys(this.hass!.states)
+      .filter((e) => e.startsWith("person."))
+      .sort();
+    const chosen = d.people.length ? d.people : persons;
+    const toggle = (p: string) => {
+      const next = chosen.includes(p) ? chosen.filter((x) => x !== p) : [...chosen, p];
+      this._ws({ type: "settings", people: next.length === persons.length ? [] : next, recipients: d.recipients });
+    };
+    return html`
+      ${this._dlgHeader("Schedule settings")}
+      <section>
+        <h2>People at home</h2>
+        <p class="hint">Plans set to "only when nobody is home" wait until all of these people are away.</p>
+        ${persons.length
+          ? html`<div class="chips">
+              ${persons.map((p) => {
+                const st = this.hass!.states[p];
+                const on = chosen.includes(p);
+                return html`<button class="chip ${on ? "on" : ""}" aria-pressed=${on} @click=${() => toggle(p)}>
+                  ${String(st.attributes.friendly_name ?? p)} · ${st.state === "home" ? "home" : "away"}
+                </button>`;
+              })}
+            </div>`
+          : html`<p class="hint">No people in Home Assistant yet. Add them under Settings → People.</p>`}
+      </section>
+      <section>
+        <h2>Notifications</h2>
+        <p class="hint">
+          Each plan picks who gets its messages from your Home Assistant notify services (phones, speakers, TVs). Set them
+          up in each plan.
+        </p>
+      </section>
+    `;
+  }
+
+  private _switchRow(label: string, checked: boolean, onChange: (v: boolean) => void, sub?: string) {
+    return html`<label class="switch-row">
+      <span class="grow">${label}${sub ? html`<small>${sub}</small>` : nothing}</span>
+      <ha-switch .checked=${checked} @change=${(e: Event) => onChange((e.target as HTMLInputElement).checked)}></ha-switch>
+    </label>`;
+  }
+
+  private _seg(options: [string, string][], value: string | null, pick: (v: string) => void) {
+    return html`<div class="seg">
+      ${options.map(
+        ([v, l]) => html`<button class=${v === value ? "on" : ""} aria-pressed=${v === value} @click=${() => pick(v)}>${l}</button>`,
+      )}
+    </div>`;
+  }
+
+  private _select(label: string, value: string | null, options: string[], pick: (v: string | null) => void, fmt = presetLabel) {
+    return html`<label class="field">
+      <span>${label}</span>
+      <select @change=${(e: Event) => pick((e.target as HTMLSelectElement).value || null)}>
+        <option value="" ?selected=${!value}>As set on robot</option>
+        ${options.map((o) => html`<option value=${o} ?selected=${o === value}>${fmt(o)}</option>`)}
+      </select>
+    </label>`;
+  }
+
+  private _upcoming(p: Plan): string {
+    const today = this._data!.today;
+    const start = parseDate(p.repeat.start || today);
+    const t = parseDate(today);
+    const out: string[] = [];
+    const d = new Date(t);
+    for (let i = 0; i < 60 && out.length < 3; i++, d.setDate(d.getDate() + 1)) {
+      let due: boolean;
+      if (p.repeat.type === "weekly") due = p.repeat.days.includes((d.getDay() + 6) % 7);
+      else {
+        const diff = Math.round((d.getTime() - start.getTime()) / 86400000);
+        due = diff >= 0 && diff % p.repeat.every === 0;
+      }
+      if (due) out.push(`${WD[(d.getDay() + 6) % 7]} ${d.getDate()} ${MONTHS[d.getMonth()]}`);
+    }
+    return out.length ? `Next runs: ${out.join(", ")}` : "";
+  }
+
+  private _renderEditor(): TemplateResult {
+    const p = this._draft!;
+    const robot = this._robot(p.robot);
+    const robots = this._robots;
+    const rooms = Object.entries(robot?.rooms ?? {}).sort((a, b) => a[1].localeCompare(b[1]));
+    const services = Object.keys(this.hass!.services?.notify ?? {})
+      .filter((s) => s !== "send_message")
+      .map((s) => `notify.${s}`)
+      .sort();
+    const people = this._data!.people_used;
+    return html`
+      ${this._dlgHeader(p.id ? "Edit plan" : "New plan")}
+
+      <label class="field">
+        <span>Name</span>
+        <input .value=${p.name} placeholder="For example: Kitchen, mop" @input=${(e: Event) => this._set((x) => (x.name = (e.target as HTMLInputElement).value))} />
+      </label>
+      ${robots.length > 1 || !robot
+        ? html`<label class="field">
+            <span>Vacuum</span>
+            <select
+              @change=${(e: Event) =>
+                this._set((x) => {
+                  x.robot = (e.target as HTMLSelectElement).value;
+                  x.rooms = [];
+                })}
+            >
+              ${robots.map((r) => html`<option value=${r.entry_id} ?selected=${r.entry_id === p.robot}>${r.name}</option>`)}
+            </select>
+          </label>`
+        : nothing}
+
+      <section>
+        <h2>Repeat</h2>
+        ${this._seg(
+          [
+            ["interval", "Every N days"],
+            ["weekly", "On weekdays"],
+          ],
+          p.repeat.type,
+          (v) => this._set((x) => (x.repeat.type = v as "interval" | "weekly")),
+        )}
+        ${p.repeat.type === "interval"
+          ? html`<div class="every">
+                <span>Every</span>
+                <button class="step" aria-label="Fewer days" @click=${() => this._set((x) => (x.repeat.every = Math.max(1, x.repeat.every - 1)))}>−</button>
+                <span class="count">${p.repeat.every}</span>
+                <button class="step" aria-label="More days" @click=${() => this._set((x) => (x.repeat.every = Math.min(60, x.repeat.every + 1)))}>+</button>
+                <span>${p.repeat.every === 1 ? "day" : "days"}, starting</span>
+                <input
+                  type="date"
+                  .value=${p.repeat.start ?? this._data!.today}
+                  @change=${(e: Event) => this._set((x) => (x.repeat.start = (e.target as HTMLInputElement).value || null))}
+                />
+              </div>
+              <p class="hint">Any weekday. ${this._upcoming(p)}</p>
+              ${this._switchRow(
+                `If a run is moved, count the next ${p.repeat.every} days from when it actually ran`,
+                p.repeat.from_last_run,
+                (v) => this._set((x) => (x.repeat.from_last_run = v)),
+              )}`
+          : html`<div class="weekdays">
+              ${WD.map((w, i) => {
+                const on = p.repeat.days.includes(i);
+                return html`<button
+                  class=${on ? "on" : ""}
+                  aria-pressed=${on}
+                  @click=${() =>
+                    this._set((x) => (x.repeat.days = on ? x.repeat.days.filter((d) => d !== i) : [...x.repeat.days, i].sort()))}
+                >
+                  ${w}
+                </button>`;
+              })}
+            </div>`}
+      </section>
+
+      <section>
+        <h2>Rooms</h2>
+        <div class="chips">
+          <button class="chip ${p.rooms.length ? "" : "on"}" aria-pressed=${!p.rooms.length} @click=${() => this._set((x) => (x.rooms = []))}>
+            Whole home
+          </button>
+          ${rooms.map(([id, name]) => {
+            const i = p.rooms.indexOf(id);
+            return html`<button
+              class="chip ${i >= 0 ? "on" : ""}"
+              aria-pressed=${i >= 0}
+              @click=${() => this._set((x) => (x.rooms = i >= 0 ? x.rooms.filter((r) => r !== id) : [...x.rooms, id]))}
+            >
+              ${i >= 0 && p.rooms.length > 1 ? html`<span class="order">${i + 1}</span>` : nothing}${name}
+            </button>`;
+          })}
+        </div>
+        ${p.rooms.length > 1 ? html`<p class="hint">Cleaned in the order you picked them.</p>` : nothing}
+      </section>
+
+      <section>
+        <h2>How</h2>
+        ${robot?.modes.length
+          ? this._seg(
+              robot.modes.map((m) => [m, presetLabel(m)] as [string, string]),
+              p.mode.operation_mode,
+              (v) => this._set((x) => (x.mode.operation_mode = v)),
+            )
+          : nothing}
+        ${p.mode.operation_mode === "vacuum"
+          ? this._switchRow(
+              "Skip rooms that a vacuum + mop plan cleans the same day",
+              p.skip_if_mopped,
+              (v) => this._set((x) => (x.skip_if_mopped = v)),
+              "So no room is cleaned twice in one day",
+            )
+          : nothing}
+        <div class="three">
+          ${robot?.fan_speeds.length
+            ? this._select("Suction", p.mode.fan_speed, robot.fan_speeds, (v) => this._set((x) => (x.mode.fan_speed = v)))
+            : nothing}
+          ${robot?.water.length && p.mode.operation_mode !== "vacuum"
+            ? this._select("Water", p.mode.water_usage, robot.water, (v) => this._set((x) => (x.mode.water_usage = v)))
+            : nothing}
+          <label class="field">
+            <span>Passes</span>
+            <select @change=${(e: Event) => this._set((x) => (x.mode.iterations = Number((e.target as HTMLSelectElement).value)))}>
+              ${[1, 2, 3].map((n) => html`<option value=${n} ?selected=${n === p.mode.iterations}>${n}×</option>`)}
+            </select>
+          </label>
+        </div>
+      </section>
+
+      <section>
+        <h2>When</h2>
+        <div class="two">
+          <label class="field">
+            <span>Earliest start</span>
+            <input type="time" .value=${p.window.start} @change=${(e: Event) => this._set((x) => (x.window.start = (e.target as HTMLInputElement).value || "00:00"))} />
+          </label>
+          <label class="field">
+            <span>Latest start</span>
+            <input type="time" .value=${p.window.end} @change=${(e: Event) => this._set((x) => (x.window.end = (e.target as HTMLInputElement).value || "23:59"))} />
+          </label>
+        </div>
+      </section>
+
+      <section>
+        <h2>People at home</h2>
+        ${this._switchRow("Only clean when nobody is home", p.presence.only_when_away, (v) =>
+          this._set((x) => (x.presence.only_when_away = v)),
+        )}
+        ${p.presence.only_when_away
+          ? html`<div class="chips watch">
+                <span class="hint">Watching</span>
+                ${people.length
+                  ? people.map((e) => {
+                      const st = this.hass!.states[e];
+                      return html`<span class="chip static ${st?.state === "home" ? "on" : ""}"
+                        >${String(st?.attributes.friendly_name ?? e)} · ${st?.state === "home" ? "home" : "away"}</span
+                      >`;
+                    })
+                  : html`<span class="hint">nobody (add people in Home Assistant)</span>`}
+                <button class="link" @click=${() => this._open("settings")}>Change</button>
+              </div>
+              <div class="sub-title">If someone comes home while it cleans</div>
+              <div class="radios">
+                ${ON_RETURN.map(([v, title, sub]) => {
+                  const on = p.presence.on_return === v;
+                  return html`<button class="radio ${on ? "on" : ""}" aria-pressed=${on} @click=${() => this._set((x) => (x.presence.on_return = v))}>
+                    <span class="ring"><span></span></span>
+                    <span class="grow"><b>${title}</b><small>${sub}</small></span>
+                  </button>`;
+                })}
+              </div>
+              <label class="field">
+                <span>If the house is never empty before the latest start</span>
+                <select @change=${(e: Event) => this._set((x) => (x.presence.if_never_empty = (e.target as HTMLSelectElement).value))}>
+                  ${[
+                    ["tomorrow", "Try again tomorrow"],
+                    ["run_anyway", "Clean anyway at the latest start"],
+                    ["skip", "Skip this run"],
+                  ].map(([v, l]) => html`<option value=${v} ?selected=${v === p.presence.if_never_empty}>${l}</option>`)}
+                </select>
+              </label>`
+          : nothing}
+      </section>
+
+      <section>
+        <h2>Notifications</h2>
+        ${NOTIFY.map(([key, title, sub]) => this._renderNotify(key, title, sub, p.notify[key], services))}
+        <p class="hint">{robot}, {plan}, {rooms}, {area} and {time} are filled in.</p>
+      </section>
+
+      ${this._draftErr ? html`<div class="err">${this._draftErr}</div>` : nothing}
+      <div class="actions">
+        ${p.id
+          ? html`<button class="danger" @click=${() => this._delete()}>${this._confirmDelete ? "Tap again to delete" : "Delete"}</button>`
+          : nothing}
+        <span class="grow"></span>
+        <button class="outline" @click=${() => this._close()}>Cancel</button>
+        <button class="primary" ?disabled=${this._busy === "save"} @click=${() => this._save()}>Save</button>
+      </div>
+    `;
+  }
+
+  private _renderNotify(key: keyof Plan["notify"], title: string, sub: string, cfg: NotifyCfg, services: string[]) {
+    const set = (mut: (c: NotifyCfg) => void) => this._set((x) => mut(x.notify[key]));
+    return html`<div class="notify">
+      ${this._switchRow(title, cfg.enabled, (v) => set((c) => (c.enabled = v)), key === "reminder" && cfg.enabled ? undefined : sub)}
+      ${cfg.enabled
+        ? html`${key === "reminder"
+              ? html`<label class="field inline">
+                  <span>Send at</span>
+                  <input type="time" .value=${cfg.time ?? "07:30"} @change=${(e: Event) => set((c) => (c.time = (e.target as HTMLInputElement).value))} />
+                </label>`
+              : nothing}
+            <input aria-label="Message" .value=${cfg.message} @input=${(e: Event) => set((c) => (c.message = (e.target as HTMLInputElement).value))} />
+            <div class="chips">
+              <span class="hint">Send to</span>
+              ${services.length
+                ? services.map((s) => {
+                    const on = cfg.to.includes(s);
+                    return html`<button class="chip ${on ? "on" : ""}" aria-pressed=${on} @click=${() => set((c) => (c.to = on ? c.to.filter((t) => t !== s) : [...c.to, s]))}>
+                      ${serviceLabel(s)}
+                    </button>`;
+                  })
+                : html`<span class="hint">No notify services found. Install the Home Assistant app on your phone.</span>`}
+            </div>`
+        : nothing}
+    </div>`;
+  }
+
+  static styles = css`
+    :host {
+      --mvh-fill: color-mix(in srgb, var(--primary-text-color) 6%, transparent);
+      --mvh-fill-2: color-mix(in srgb, var(--primary-text-color) 10%, transparent);
+      --mvh-outline: color-mix(in srgb, var(--primary-text-color) 22%, transparent);
+      --mvh-on-primary: var(--text-primary-color, #fff);
+      --mvh-soft: color-mix(in srgb, var(--primary-color) 16%, transparent);
+      --mvh-warn: var(--warning-color, #ffa600);
+    }
+    ha-card {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .msg {
+      padding: 24px 8px;
+      text-align: center;
+      color: var(--secondary-text-color);
+    }
+    button {
+      font: inherit;
+      color: inherit;
+      cursor: pointer;
+    }
+    button:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+    .grow {
+      flex: 1;
+      min-width: 0;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .icon {
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      background: var(--mvh-soft);
+      color: var(--primary-color);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .title {
+      flex: 1;
+      min-width: 0;
+    }
+    .name {
+      font-size: 17px;
+      font-weight: 500;
+    }
+    .sub {
+      font-size: 13px;
+      color: var(--secondary-text-color);
+      margin-top: 2px;
+    }
+    .square {
+      width: 40px;
+      height: 40px;
+      border-radius: 10px;
+      border: 0;
+      background: var(--mvh-fill);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      --mdc-icon-size: 20px;
+    }
+    .square:hover {
+      background: var(--mvh-fill-2);
+    }
+    .auto {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      background: var(--mvh-fill);
+      border: 1px solid transparent;
+      border-radius: 12px;
+      padding: 10px 14px;
+      transition: background 0.2s, border-color 0.2s;
+    }
+    .auto.off {
+      background: color-mix(in srgb, var(--mvh-warn) 12%, transparent);
+      border-color: color-mix(in srgb, var(--mvh-warn) 60%, transparent);
+    }
+    .row-title {
+      font-size: 15px;
+      font-weight: 500;
+    }
+    .row-sub {
+      font-size: 12px;
+      color: var(--secondary-text-color);
+      margin-top: 2px;
+    }
+    .resume {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-top: -6px;
+      font-size: 13px;
+    }
+    .resume label {
+      flex: 1;
+    }
+    input,
+    select {
+      font: inherit;
+      font-size: 14px;
+      min-height: 40px;
+      box-sizing: border-box;
+      border-radius: 8px;
+      border: 1px solid var(--mvh-outline);
+      background: var(--mvh-fill);
+      color: var(--primary-text-color);
+      padding: 0 10px;
+      color-scheme: light dark;
+    }
+    select option {
+      background: var(--card-background-color, #fff);
+      color: var(--primary-text-color);
+    }
+    .banner {
+      display: flex;
+      gap: 12px;
+      align-items: flex-start;
+      border-radius: 12px;
+      padding: 10px 14px;
+      --mdc-icon-size: 22px;
+    }
+    .banner.warn {
+      background: color-mix(in srgb, var(--mvh-warn) 14%, transparent);
+    }
+    .banner.warn ha-icon {
+      color: var(--mvh-warn);
+    }
+    .banner.info {
+      background: var(--mvh-soft);
+    }
+    .banner.info ha-icon {
+      color: var(--primary-color);
+    }
+    .banner-title {
+      font-size: 14px;
+      font-weight: 500;
+    }
+    .banner-sub {
+      font-size: 12px;
+      color: var(--secondary-text-color);
+      margin-top: 3px;
+      line-height: 1.45;
+    }
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+    .chip {
+      min-height: 34px;
+      padding: 0 12px;
+      border-radius: 999px;
+      border: 1px solid var(--mvh-outline);
+      background: transparent;
+      font-size: 12px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      box-sizing: border-box;
+    }
+    .chip.on {
+      background: var(--mvh-soft);
+      border-color: var(--primary-color);
+    }
+    .chip.static {
+      cursor: default;
+    }
+    .order {
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: var(--primary-color);
+      color: var(--mvh-on-primary);
+      font-size: 11px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .cal {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      transition: opacity 0.2s;
+    }
+    .cal.dim {
+      opacity: 0.5;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(7, minmax(0, 1fr));
+      gap: 4px;
+    }
+    .wd {
+      font-size: 11px;
+      color: var(--secondary-text-color);
+      text-align: center;
+    }
+    .day {
+      min-height: 52px;
+      border-radius: 10px;
+      border: 2px solid transparent;
+      background: var(--mvh-fill);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      padding: 0;
+    }
+    .day.past {
+      opacity: 0.7;
+    }
+    .day.today {
+      border-color: var(--mvh-outline);
+    }
+    .day.today .num {
+      font-weight: 700;
+    }
+    .day.sel {
+      background: var(--mvh-soft);
+      border-color: var(--primary-color);
+    }
+    .num {
+      font-size: 14px;
+      font-weight: 500;
+    }
+    .marks {
+      display: flex;
+      gap: 3px;
+      height: 11px;
+      align-items: center;
+    }
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      box-sizing: border-box;
+      border: 1.5px solid var(--primary-color);
+      display: inline-block;
+      flex-shrink: 0;
+    }
+    .dot.big {
+      width: 10px;
+      height: 10px;
+    }
+    .dot.pulse {
+      animation: pulse 1.4s ease-in-out infinite;
+    }
+    @keyframes pulse {
+      50% {
+        transform: scale(1.5);
+        opacity: 0.6;
+      }
+    }
+    .mark-icon {
+      --mdc-icon-size: 11px;
+      width: 11px;
+      height: 11px;
+      display: inline-flex;
+    }
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px 14px;
+      font-size: 11px;
+      color: var(--secondary-text-color);
+    }
+    .legend > span {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .dayinfo {
+      background: var(--mvh-fill);
+      border-radius: 10px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .dayinfo-title {
+      font-size: 13px;
+      font-weight: 500;
+    }
+    .item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+    }
+    .item.muted {
+      color: var(--secondary-text-color);
+    }
+    .st {
+      color: var(--secondary-text-color);
+      text-align: right;
+    }
+    .st small {
+      font-size: 11px;
+    }
+    .st.bad {
+      color: var(--mvh-warn);
+    }
+    .st.ok {
+      color: var(--success-color, #43a047);
+    }
+    .plans {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .plan {
+      background: var(--mvh-fill);
+      border-radius: 12px;
+      padding: 8px 12px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      transition: opacity 0.2s;
+    }
+    .plan.dim {
+      opacity: 0.6;
+    }
+    .plan-top {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .plan-main {
+      flex: 1;
+      min-width: 0;
+      border: 0;
+      background: none;
+      text-align: left;
+      padding: 4px 0;
+    }
+    .plan-name {
+      font-size: 14px;
+      font-weight: 500;
+    }
+    .plan-rule {
+      font-size: 12px;
+      color: var(--secondary-text-color);
+      margin-top: 2px;
+    }
+    .plan-bottom {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      border-top: 1px solid var(--divider-color, var(--mvh-fill-2));
+      padding-top: 8px;
+    }
+    .next {
+      font-size: 12px;
+    }
+    .small {
+      min-height: 32px;
+      padding: 0 10px;
+      border-radius: 8px;
+      border: 1px solid var(--mvh-outline);
+      background: transparent;
+      font-size: 12px;
+      white-space: nowrap;
+    }
+    .small.on {
+      border-color: var(--primary-color);
+      background: var(--mvh-soft);
+    }
+    .empty {
+      border: 1px dashed var(--mvh-outline);
+      border-radius: 12px;
+      background: transparent;
+      min-height: 64px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      color: var(--secondary-text-color);
+    }
+
+    /* dialog, the same as the vacuum card's */
+    dialog {
+      border: 0;
+      padding: 0;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      width: min(560px, calc(100vw - 32px));
+      max-height: calc(100vh - 64px);
+      border-radius: var(--ha-dialog-border-radius, 24px);
+      background: var(--ha-dialog-surface-background, var(--card-background-color, #fff));
+      color: var(--primary-text-color);
+      box-shadow: 0 8px 32px rgba(0, 0, 0, 0.35);
+    }
+    dialog[open] {
+      animation: dialog-in 0.25s cubic-bezier(0.2, 0, 0, 1);
+    }
+    dialog.closing {
+      animation: dialog-out 0.18s ease-in forwards;
+    }
+    dialog::backdrop {
+      background: rgba(0, 0, 0, 0.45);
+      animation: fade-in 0.25s ease-out;
+    }
+    dialog.closing::backdrop {
+      animation: fade-out 0.18s ease-in forwards;
+    }
+    @keyframes dialog-in {
+      from {
+        opacity: 0;
+        transform: translateY(24px) scale(0.96);
+      }
+    }
+    @keyframes dialog-out {
+      to {
+        opacity: 0;
+        transform: translateY(24px) scale(0.96);
+      }
+    }
+    @keyframes fade-in {
+      from {
+        opacity: 0;
+      }
+    }
+    @keyframes fade-out {
+      to {
+        opacity: 0;
+      }
+    }
+    @keyframes sheet-in {
+      from {
+        transform: translateY(100%);
+      }
+    }
+    @keyframes sheet-out {
+      to {
+        transform: translateY(100%);
+      }
+    }
+    .dialog-body {
+      padding: 12px 20px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+    .dlg-header {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-left: -8px;
+    }
+    .dlg-title {
+      font-size: 20px;
+      font-weight: 500;
+    }
+    .close {
+      width: 44px;
+      height: 44px;
+      border: 0;
+      border-radius: 50%;
+      background: transparent;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .close:hover {
+      background: var(--mvh-fill);
+    }
+    section {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    h2 {
+      margin: 0;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--primary-color);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+    .hint {
+      margin: 0;
+      font-size: 12px;
+      color: var(--secondary-text-color);
+      line-height: 1.45;
+    }
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+    .field > span {
+      font-size: 12px;
+      color: var(--secondary-text-color);
+    }
+    .field.inline {
+      flex-direction: row;
+      align-items: center;
+      gap: 10px;
+    }
+    .field.inline > span {
+      font-size: 13px;
+      color: inherit;
+    }
+    .seg {
+      display: flex;
+      gap: 3px;
+      padding: 3px;
+      border-radius: 10px;
+      background: var(--mvh-fill);
+      flex-wrap: wrap;
+    }
+    .seg button {
+      flex: 1;
+      min-height: 36px;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--secondary-text-color);
+      padding: 0 8px;
+      white-space: nowrap;
+    }
+    .seg button.on {
+      background: var(--primary-color);
+      color: var(--mvh-on-primary);
+    }
+    .every {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 14px;
+    }
+    .step {
+      width: 40px;
+      height: 40px;
+      border-radius: 10px;
+      border: 1px solid var(--mvh-outline);
+      background: var(--mvh-fill);
+      font-size: 18px;
+    }
+    .count {
+      min-width: 26px;
+      text-align: center;
+      font-size: 18px;
+      font-weight: 500;
+    }
+    .weekdays {
+      display: grid;
+      grid-template-columns: repeat(7, minmax(0, 1fr));
+      gap: 6px;
+    }
+    .weekdays button {
+      min-height: 44px;
+      border-radius: 10px;
+      border: 0;
+      background: var(--mvh-fill);
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--secondary-text-color);
+      padding: 0;
+    }
+    .weekdays button.on {
+      background: var(--primary-color);
+      color: var(--mvh-on-primary);
+    }
+    .switch-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-height: 44px;
+      font-size: 14px;
+      cursor: pointer;
+    }
+    .switch-row small {
+      display: block;
+      font-size: 12px;
+      color: var(--secondary-text-color);
+      margin-top: 2px;
+    }
+    .two,
+    .three {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+      gap: 8px;
+    }
+    .watch .chip {
+      min-height: 30px;
+    }
+    .link {
+      border: 0;
+      background: none;
+      color: var(--primary-color);
+      font-size: 13px;
+      padding: 6px;
+    }
+    .sub-title {
+      font-size: 13px;
+      font-weight: 500;
+    }
+    .radios {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .radio {
+      display: flex;
+      gap: 10px;
+      align-items: flex-start;
+      text-align: left;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--mvh-outline);
+      background: transparent;
+    }
+    .radio.on {
+      border-color: var(--primary-color);
+      background: var(--mvh-soft);
+    }
+    .radio b {
+      display: block;
+      font-size: 13px;
+      font-weight: 500;
+    }
+    .radio small {
+      display: block;
+      font-size: 12px;
+      color: var(--secondary-text-color);
+      line-height: 1.4;
+      margin-top: 2px;
+    }
+    .ring {
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      border: 2px solid var(--secondary-text-color);
+      box-sizing: border-box;
+      flex-shrink: 0;
+      margin-top: 1px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .ring span {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+    }
+    .radio.on .ring {
+      border-color: var(--primary-color);
+    }
+    .radio.on .ring span {
+      background: var(--primary-color);
+    }
+    .notify {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      background: var(--mvh-fill);
+      border-radius: 12px;
+      padding: 4px 12px 12px;
+    }
+    .notify:not(:has(input)) {
+      padding-bottom: 4px;
+    }
+    .err {
+      color: var(--error-color, #db4437);
+      font-size: 13px;
+    }
+    .actions {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    .actions button {
+      min-height: 44px;
+      padding: 0 16px;
+      border-radius: 10px;
+      font-size: 14px;
+    }
+    .danger {
+      border: 0;
+      background: transparent;
+      color: var(--error-color, #db4437);
+      padding: 0 8px !important;
+    }
+    .outline {
+      border: 1px solid var(--mvh-outline);
+      background: transparent;
+    }
+    .primary {
+      border: 0;
+      background: var(--primary-color);
+      color: var(--mvh-on-primary);
+      font-weight: 700;
+      padding: 0 22px !important;
+    }
+    @media (max-width: 600px) {
+      dialog {
+        width: 100vw;
+        max-width: 100vw;
+        height: 100%;
+        max-height: 100%;
+        margin: 0;
+        border-radius: 0;
+      }
+      dialog[open] {
+        animation: sheet-in 0.3s cubic-bezier(0.2, 0, 0, 1);
+      }
+      dialog.closing {
+        animation: sheet-out 0.22s ease-in forwards;
+      }
+      .dialog-body {
+        padding-top: max(12px, env(safe-area-inset-top));
+        padding-bottom: max(24px, env(safe-area-inset-bottom));
+        padding-left: max(20px, env(safe-area-inset-left));
+        padding-right: max(20px, env(safe-area-inset-right));
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      dialog[open],
+      dialog.closing,
+      dialog::backdrop,
+      .dot.pulse {
+        animation: none;
+      }
+    }
+  `;
+}

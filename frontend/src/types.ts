@@ -9,6 +9,7 @@ export interface Hass {
   callWS<T>(msg: Record<string, unknown>): Promise<T>;
   states: Record<string, { state: string; attributes: Record<string, unknown> }>;
   themes?: { darkMode?: boolean };
+  services?: Record<string, Record<string, unknown>>;
   language?: string;
 }
 

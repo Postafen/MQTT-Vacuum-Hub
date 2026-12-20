@@ -1,0 +1,132 @@
+"""Tests for the pure scheduling rules."""
+
+from datetime import date
+
+from custom_components.mqtt_vacuum_hub.schedule import (
+    MISSED,
+    OFF,
+    PLANNED,
+    SKIPPED,
+    calendar,
+    effective_rooms,
+    format_message,
+    future_due_days,
+    is_due,
+    next_run_text,
+    normalize_plan,
+)
+
+MON = date(2026, 12, 14)  # a Monday
+
+
+def plan(**kw):
+    p = normalize_plan({"robot": "r1", **kw})
+    p["id"] = kw.get("id", p["id"])
+    return p
+
+
+def test_every_n_days_from_start():
+    p = plan(repeat={"type": "interval", "every": 3, "start": "2026-12-14", "from_last_run": False})
+    due = [d for d in range(14, 28) if is_due(p, date(2026, 12, d), None, None)]
+    assert due == [14, 17, 20, 23, 26]
+
+
+def test_every_n_days_counts_from_last_run():
+    p = plan(repeat={"type": "interval", "every": 3, "start": "2026-12-14", "from_last_run": True})
+    # ran a day late on the 18th: the next run is the 21st, not the 20th
+    last = date(2026, 12, 18)
+    assert not is_due(p, date(2026, 12, 20), last, None)
+    assert is_due(p, date(2026, 12, 21), last, None)
+    assert future_due_days(p, date(2026, 12, 19), date(2026, 12, 31), last, None) == [
+        date(2026, 12, 21),
+        date(2026, 12, 24),
+        date(2026, 12, 27),
+        date(2026, 12, 30),
+    ]
+
+
+def test_weekdays_and_moved_day():
+    p = plan(repeat={"type": "weekly", "days": [0, 3]})  # Monday and Thursday
+    assert [d for d in range(14, 21) if is_due(p, date(2026, 12, d), None, None)] == [14, 17]
+    # moved to Tuesday after nobody left the house on Monday
+    assert is_due(p, date(2026, 12, 15), None, date(2026, 12, 15))
+
+
+def test_vacuum_only_skipped_when_mopped_same_day():
+    whole_mop = plan(id="mop", mode={"operation_mode": "vacuum_and_mop"})
+    kitchen_mop = plan(id="kmop", rooms=["16"], mode={"operation_mode": "mop"})
+    kitchen_both = plan(id="kboth", rooms=["16"], mode={"operation_mode": "vacuum_then_mop"})
+    quick = plan(id="quick", mode={"operation_mode": "vacuum"}, skip_if_mopped=True)
+    rooms = ["16", "17", "18"]
+
+    assert effective_rooms(quick, [quick, whole_mop], rooms) is None
+    # mopping only doesn't vacuum, so the quick vacuum still runs
+    assert effective_rooms(quick, [quick, kitchen_mop], rooms) == []
+    # kitchen gets vacuumed and mopped elsewhere: quick vacuum does the rest
+    assert effective_rooms(quick, [quick, kitchen_both], rooms) == ["17", "18"]
+    # the switch is off: nothing changes
+    no_switch = plan(id="q2", mode={"operation_mode": "vacuum"})
+    assert effective_rooms(no_switch, [no_switch, whole_mop], rooms) == []
+
+
+def test_calendar_marks_past_today_and_future():
+    whole = plan(
+        id="whole",
+        repeat={"type": "interval", "every": 3, "start": "2026-12-14", "from_last_run": False},
+        mode={"operation_mode": "vacuum_and_mop"},
+    )
+    quick = plan(
+        id="quick",
+        repeat={"type": "weekly", "days": [1, 5]},  # Tue, Sat
+        mode={"operation_mode": "vacuum"},
+        skip_if_mopped=True,
+    )
+    today = date(2026, 12, 20)  # Sunday
+    days = calendar(
+        [whole, quick],
+        today=today,
+        weeks=3,
+        last_done={},
+        moved={},
+        history=[{"plan": "whole", "date": "2026-12-17", "result": MISSED}],
+        today_runs={"whole": {"state": "waiting"}},
+        rooms_by_robot={"r1": ["16", "17"]},
+        auto=True,
+    )
+    assert days[0]["date"] == "2026-12-14" and len(days) == 21  # starts on Monday
+    by = {d["date"]: {i["plan"]: i["status"] for i in d["items"]} for d in days}
+    sat = next(d for d in days if d["date"] == "2026-12-26")["items"]
+    assert "mops" in next(i for i in sat if i["plan"] == "quick")["detail"]
+    assert by["2026-12-17"] == {"whole": MISSED}
+    assert by["2026-12-20"] == {"whole": "waiting"}
+    assert by["2026-12-22"] == {"quick": PLANNED}  # Tuesday
+    assert by["2026-12-26"] == {"whole": PLANNED, "quick": SKIPPED}  # Saturday, mopped that day
+    assert by["2026-12-23"] == {"whole": PLANNED}
+
+
+def test_calendar_off_and_skip_next():
+    p = plan(id="p", repeat={"type": "weekly", "days": [0, 1, 2, 3, 4, 5, 6]}, skip_next=True)
+    days = calendar(
+        [p], today=MON, weeks=1, last_done={}, moved={}, history=[], today_runs={}, rooms_by_robot={}, auto=True
+    )
+    assert days[0]["items"] == [{"plan": "p", "status": SKIPPED, "detail": "Skipped by you"}]
+    assert days[1]["items"] == [{"plan": "p", "status": PLANNED}]
+    assert next_run_text(p, MON, None, None) == "2026-12-15"
+    off = calendar(
+        [p], today=MON, weeks=1, last_done={}, moved={}, history=[], today_runs={}, rooms_by_robot={}, auto=False
+    )
+    assert off[2]["items"] == [{"plan": "p", "status": OFF}]
+
+
+def test_normalize_plan_clamps_and_fills():
+    p = normalize_plan({"robot": "r", "repeat": {"every": 0, "type": "x"}, "presence": {"on_return": "dance"}})
+    assert p["repeat"] == {"type": "interval", "every": 1, "start": None, "from_last_run": True, "days": []}
+    assert p["presence"]["on_return"] == "resume"
+    assert p["notify"]["end"]["enabled"] is False
+
+
+def test_format_message():
+    assert format_message("{robot} done: {area} m² in {time}", robot="Bot", area=12, time="40 min") == (
+        "Bot done: 12 m² in 40 min"
+    )
+    assert format_message("Hi {unknown}", robot="x") == "Hi {unknown}"
