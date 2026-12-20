@@ -1,4 +1,5 @@
 import { LitElement, html, css, nothing, type PropertyValues, type TemplateResult } from "lit";
+import { keyed } from "lit/directives/keyed.js";
 import { MapView, withAlpha, type Feature, type MapColors } from "./map";
 import { dockLabel, formatMinutes, presetLabel, statusLabel } from "./labels";
 import type { Hass, RobotInfo, RobotMap, RobotSummary, SubscribeEvent, VacuumCardConfig } from "./types";
@@ -513,7 +514,6 @@ export class MqttVacuumCard extends LitElement {
     else if (running && s.current.area != null)
       line += ` · ${(s.current.area / 10000).toFixed(1)} m² · ${formatMinutes(Math.round((s.current.time ?? 0) / 60))}`;
     else if (dock) line += ` · ${dock.toLowerCase()}`;
-    const pillClass = s.status === "error" ? "err" : running ? "run" : s.status === "docked" ? "ok" : "";
     return html`
       <div class="header">
         <div class="icon"><ha-icon icon="mdi:robot-vacuum"></ha-icon></div>
@@ -522,10 +522,12 @@ export class MqttVacuumCard extends LitElement {
           <div class="sub">${s.online ? line : "Offline"}</div>
         </div>
         <div class="right">
+          <div class="right-top">
+          ${this._consChip()}
           ${s.battery != null
             ? html`<div class="battery"><ha-icon icon=${batteryIcon(s.battery, s.battery_status)}></ha-icon>${s.battery}%</div>`
             : nothing}
-          <div class="pill ${pillClass}">${statusLabel(s.status)}</div>
+          </div>
         </div>
       </div>
     `;
@@ -568,8 +570,7 @@ export class MqttVacuumCard extends LitElement {
           : nothing}
       </div>
       ${this._renderLegend()}
-      ${this._renderStartBar()} ${this._renderControls()}
-      ${this._renderTiles()}
+      ${this._renderStartBar()} ${this._renderTiles()}
     `;
   }
 
@@ -730,6 +731,7 @@ export class MqttVacuumCard extends LitElement {
     if (this._running && s.status !== "returning") label = "Pause";
     else if (s.status === "paused") label = "Resume";
     else if (this._mode === "goto") label = "Go";
+    const showStop = this._running || s.status === "paused";
     const canStart =
       label !== "Start" && label !== "Go"
         ? true
@@ -764,7 +766,14 @@ export class MqttVacuumCard extends LitElement {
                 )}
               </div>`
             : html`<div class="spacer"></div>`}
-          <button class="start" ?disabled=${!canStart} @click=${this._start}>${label}</button>
+          <button class="start" ?disabled=${!canStart} @click=${this._start}>
+            ${keyed(label, html`<span class="start-label">${label}</span>`)}
+          </button>
+          <div class="stop-wrap ${showStop ? "show" : ""}" ?inert=${!showStop}>
+            <button class="stop" aria-label="Stop" title="Stop" @click=${() => this._send("operation", { operation: "STOP" })}>
+              <ha-icon icon="mdi:stop"></ha-icon>
+            </button>
+          </div>
         </div>
         <button class="options-toggle" aria-expanded=${this._optionsOpen ? "true" : "false"} @click=${() => (this._optionsOpen = !this._optionsOpen)}>
           <span>${optSummary}</span><b>${this._optionsOpen ? "Hide" : "Options"}</b>
@@ -819,17 +828,27 @@ export class MqttVacuumCard extends LitElement {
     </div>`;
   }
 
-  private _openMore(section: "dock" | "consumables" | "settings") {
-    this._moreOpen = true;
-    this.updateComplete.then(() =>
-      requestAnimationFrame(() => {
-        const dlg = this.renderRoot.querySelector<HTMLElement>("dialog.more");
-        const target = this.renderRoot.querySelector<HTMLElement>(`#sec-${section}`);
-        if (!dlg || !target) return;
-        dlg.scrollTop =
-          section === "dock" ? 0 : target.getBoundingClientRect().top - dlg.getBoundingClientRect().top + dlg.scrollTop - 12;
-      })
-    );
+  private _worstConsumable() {
+    const parts = Object.values(this._state!.consumables)
+      .map((c) => ({ ...c, pct: consumablePct(c) }))
+      .filter((c) => c.pct != null)
+      .sort((a, b) => a.pct! - b.pct!);
+    const worst = parts[0];
+    if (!worst || worst.pct! >= LOW_PCT) return null;
+    return { name: worst.name, pct: worst.pct!, bad: worst.pct! <= 0 };
+  }
+
+  private _consChip() {
+    const w = this._worstConsumable();
+    if (!w) return nothing;
+    return html`<button
+      class="cons-chip ${w.bad ? "bad" : "warn"}"
+      title=${w.bad ? `${w.name} needs replacing` : `${w.name} ${w.pct}% left`}
+      aria-label=${w.bad ? `${w.name} needs replacing` : `${w.name} ${w.pct}% left`}
+      @click=${() => (this._moreOpen = true)}
+    >
+      <ha-icon icon="mdi:alert-circle-outline"></ha-icon>${w.name}
+    </button>`;
   }
 
   private _renderTiles() {
@@ -849,35 +868,20 @@ export class MqttVacuumCard extends LitElement {
       consClass = "warn";
     }
     const hasDock = this._has("AutoEmptyDockManualTriggerCapability") || !!s.dock_status;
-    const dockText = dockLabel(s.dock_status) ?? (s.status === "docked" ? "Robot docked" : "Idle");
-    const dockBusy = !!dockLabel(s.dock_status);
-    const tile = (
-      section: "dock" | "consumables" | "settings",
-      icon: string,
-      title: string,
-      sub: unknown,
-      extra: unknown = nothing,
-      cls = ""
-    ) => html`<button class="tile ${cls}" @click=${() => this._openMore(section)}>
-      <span class="tile-icon"><ha-icon icon=${icon}></ha-icon></span>
-      <span class="tile-text"><b>${title}</b><span>${sub}</span></span>
-      ${extra}
-    </button>`;
-    return html`<div class="tiles">
-      ${hasDock ? tile("dock", "mdi:home-lightning-bolt-outline", "Dock", dockText, nothing, dockBusy ? "busy" : "") : nothing}
-      ${Object.keys(s.consumables).length
-        ? tile(
-            "consumables",
-            "mdi:wrench-outline",
-            "Consumables",
-            html`<span class=${consClass}>${consText}</span>`,
-            worst
-              ? html`<span class="tile-bar"><i class=${consClass} style="width:${Math.max(4, worst.pct!)}%"></i></span>`
-              : nothing,
-            consClass ? `t-${consClass}` : ""
-          )
+    const dockText = dockLabel(s.dock_status) ?? "Idle";
+    return html`<div class="bottom-row">
+      <button class="icon-btn" aria-label="Send to dock" title="Send to dock" @click=${() => this._send("operation", { operation: "HOME" })}>
+        <ha-icon icon="mdi:home-import-outline"></ha-icon>
+      </button>
+      ${this._has("LocateCapability")
+        ? html`<button class="icon-btn" aria-label="Locate robot" title="Locate robot" @click=${() => this._send("locate")}>
+            <ha-icon icon="mdi:map-marker-question-outline"></ha-icon>
+          </button>`
         : nothing}
-      ${tile("settings", "mdi:cog-outline", "Settings", "Carpets, sound…")}
+      <span class="spacer"></span>
+      <button class="icon-btn" aria-label="Dock, consumables and settings" title="Dock, consumables and settings" @click=${() => (this._moreOpen = true)}>
+        <ha-icon icon="mdi:cog-outline"></ha-icon>
+      </button>
     </div>`;
   }
 
@@ -1048,6 +1052,11 @@ export class MqttVacuumCard extends LitElement {
       flex-direction: column;
       align-items: flex-end;
       gap: 4px;
+    }
+    .right-top {
+      display: flex;
+      align-items: center;
+      gap: 6px;
     }
     .battery {
       display: flex;
@@ -1731,6 +1740,140 @@ export class MqttVacuumCard extends LitElement {
       justify-content: center;
       gap: 4px;
       --mdc-icon-size: 20px;
+    }
+    .cons-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      border: 0;
+      border-radius: 999px;
+      padding: 2px 8px 2px 5px;
+      font-size: 11px;
+      font-weight: 500;
+      max-width: 120px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      --mdc-icon-size: 14px;
+    }
+    .cons-chip.warn {
+      background: color-mix(in srgb, var(--warning-color, #ffa600) 16%, transparent);
+      color: var(--warning-color, #ffa600);
+    }
+    .cons-chip.bad {
+      background: color-mix(in srgb, var(--error-color, #db4437) 16%, transparent);
+      color: var(--error-color, #db4437);
+    }
+    .bottom-row .spacer {
+      flex: 1;
+    }
+    .bottom-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: -2px;
+    }
+    .icon-btn {
+      flex-shrink: 0;
+      width: 40px;
+      height: 40px;
+      border: 0;
+      border-radius: 10px;
+      background: var(--mvh-fill);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      --mdc-icon-size: 20px;
+    }
+    .icon-btn:hover {
+      background: var(--mvh-fill-2);
+    }
+    .start {
+      overflow: hidden;
+    }
+    .start-label {
+      display: inline-block;
+      animation: label-in 0.25s cubic-bezier(0.2, 0, 0, 1);
+    }
+    @keyframes label-in {
+      from {
+        opacity: 0;
+        transform: translateY(60%);
+      }
+    }
+    .stop-wrap {
+      display: flex;
+      width: 0;
+      margin-left: -8px; /* cancels the row gap while hidden */
+      opacity: 0;
+      transform: scale(0.6);
+      overflow: hidden;
+      transition: width 0.25s cubic-bezier(0.2, 0, 0, 1), margin-left 0.25s cubic-bezier(0.2, 0, 0, 1),
+        opacity 0.2s ease, transform 0.25s cubic-bezier(0.2, 0, 0, 1);
+    }
+    .stop-wrap.show {
+      width: 46px;
+      margin-left: 0;
+      opacity: 1;
+      transform: scale(1);
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .start-label {
+        animation: none;
+      }
+      .stop-wrap {
+        transition: none;
+      }
+    }
+    .stop {
+      flex-shrink: 0;
+      width: 46px;
+      min-height: 46px;
+      border: 0;
+      border-radius: 10px;
+      background: var(--card-background-color);
+      color: var(--error-color, #db4437);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      --mdc-icon-size: 22px;
+    }
+    .more-row {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      min-height: 40px;
+      padding: 0 4px 0 8px;
+      border: 0;
+      background: transparent;
+      color: var(--secondary-text-color);
+      font-size: 12px;
+      text-align: left;
+      --mdc-icon-size: 16px;
+    }
+    .more-row:hover {
+      color: var(--primary-text-color);
+    }
+    .mi {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      min-width: 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .mi.warn {
+      color: var(--warning-color, #ffa600);
+    }
+    .mi.bad {
+      color: var(--error-color, #db4437);
+    }
+    .mi-end {
+      margin-left: auto;
+      display: inline-flex;
     }
     .tiles {
       display: grid;
