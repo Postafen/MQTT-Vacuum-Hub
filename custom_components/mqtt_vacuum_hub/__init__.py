@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 from pathlib import Path
 
@@ -17,6 +16,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.typing import ConfigType
+from homeassistant.loader import async_get_integration
 
 from .const import (
     DOMAIN,
@@ -98,8 +98,11 @@ def _find_robot(hass: HomeAssistant, key: str) -> Robot:
 
 
 async def _async_register_frontend(hass: HomeAssistant) -> None:
+    """Serve the cards and have every dashboard load them."""
     folder = Path(__file__).parent / "frontend"
-    version = json.loads((Path(__file__).parent / "manifest.json").read_text())["version"]
+    # The manifest is already loaded by Home Assistant: no file reading in the event loop.
+    integration = await async_get_integration(hass, DOMAIN)
+    version = integration.version or "0"
     await hass.http.async_register_static_paths(
         [StaticPathConfig(FRONTEND_URL, str(folder), False)]
     )
