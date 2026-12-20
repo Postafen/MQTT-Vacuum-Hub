@@ -114,8 +114,11 @@ export class MqttVacuumCard extends LitElement {
     this._drawMap();
     if (changed.has("_moreOpen")) {
       const dlg = this.renderRoot.querySelector<HTMLDialogElement>("dialog.more");
-      if (dlg && this._moreOpen && !dlg.open) dlg.showModal();
-      if (dlg && !this._moreOpen && dlg.open) dlg.close();
+      if (dlg && this._moreOpen && !dlg.open) {
+        dlg.classList.remove("closing");
+        dlg.showModal();
+      }
+      if (dlg && !this._moreOpen && dlg.open) this._animateClose(dlg);
     }
     const wrap = this.renderRoot.querySelector(".map-wrap");
     if (wrap && !this._resize) {
@@ -310,6 +313,20 @@ export class MqttVacuumCard extends LitElement {
     if (layout !== this._layout) this._layout = layout;
   }
 
+  private _animateClose(dlg: HTMLDialogElement) {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      dlg.close();
+      return;
+    }
+    dlg.classList.add("closing");
+    const done = () => {
+      dlg.classList.remove("closing");
+      if (!this._moreOpen) dlg.close();
+    };
+    dlg.addEventListener("animationend", done, { once: true });
+    setTimeout(() => dlg.open && dlg.classList.contains("closing") && done(), 400); // safety net
+  }
+
   // ------------------------------------------------------------ zone editing
 
   /** A zone (cm) as a screen rectangle inside the map. */
@@ -370,6 +387,20 @@ export class MqttVacuumCard extends LitElement {
     if (this._zoneDrag && ev.pointerId === this._zoneDrag.id) this._zoneDrag = null;
   }
 
+  private _addZone() {
+    if (!this._view || this._zones.length >= 5) return;
+    const wrap = this.renderRoot.querySelector<HTMLElement>(".map-wrap");
+    if (!wrap) return;
+    const w = wrap.clientWidth;
+    const h = wrap.clientHeight;
+    const half = Math.min(w, h) * 0.15;
+    // offset each new zone a little so they don't land exactly on top of each other
+    const shift = this._zones.length * 18;
+    const [x1, y1] = this._view.toCm(w / 2 - half + shift, h / 2 - half + shift);
+    const [x2, y2] = this._view.toCm(w / 2 + half + shift, h / 2 + half + shift);
+    this._zones = [...this._zones, [x1, y1, x2, y2]];
+  }
+
   private _renderZones() {
     if (this._mode !== "zone" || !this._view || !this._layout) return nothing;
     return this._zones.map((z, i) => {
@@ -407,7 +438,9 @@ export class MqttVacuumCard extends LitElement {
     if (!this._view) return;
     const [x, y] = this._pos(ev);
     this._pointer = { id: ev.pointerId, x, y, moved: false };
-    if (this._mode === "zone") {
+    // Drawing by dragging is for mouse and pen; on touch screens a drag scrolls
+    // the page, and zones are added with the "Add zone" button instead.
+    if (this._mode === "zone" && ev.pointerType !== "touch") {
       (ev.currentTarget as HTMLElement).setPointerCapture(ev.pointerId);
       const [cx, cy] = this._view.toCm(x, y);
       this._draft = [cx, cy, cx, cy];
@@ -459,6 +492,10 @@ export class MqttVacuumCard extends LitElement {
         class="more"
         aria-label="${this._info.name}: dock, consumables and settings"
         @close=${() => (this._moreOpen = false)}
+        @cancel=${(e: Event) => {
+          e.preventDefault(); // Esc: animate out instead of vanishing
+          this._moreOpen = false;
+        }}
         @click=${(e: Event) => {
           if (e.target === e.currentTarget) this._moreOpen = false; // tap on the backdrop
         }}
@@ -523,6 +560,11 @@ export class MqttVacuumCard extends LitElement {
             ></canvas>`
           : html`<div class="msg">Waiting for the map…</div>`}
         ${this._renderZones()}
+        ${this._mode === "zone" && this._map && this._zones.length < 5
+          ? html`<button class="map-btn" @click=${() => this._addZone()}>
+              <ha-icon icon="mdi:plus"></ha-icon>Add zone
+            </button>`
+          : nothing}
       </div>
       ${this._renderLegend()}
       ${this._renderStartBar()} ${this._renderControls()}
@@ -564,9 +606,9 @@ export class MqttVacuumCard extends LitElement {
       return this._zones.length
         ? [
             `${this._zones.length} zone${this._zones.length > 1 ? "s" : ""}`,
-            this._zones.length < 5 ? "drag on the map to add more, up to 5" : "drag a zone to move it, corners to resize",
+            "drag a zone to move it, its corners to resize",
           ]
-        : ["Draw a zone", "drag on the map"];
+        : ["No zone yet", "tap Add zone, or drag on the map with a mouse"];
     if (this._mode === "goto")
       return this._target ? ["Go to point", "tap to move the pin"] : ["Go to point", "tap the map to place a pin"];
     if (this._selected.length)
@@ -899,7 +941,8 @@ export class MqttVacuumCard extends LitElement {
       inset: 0;
       width: 100%;
       height: 100%;
-      touch-action: none;
+      /* let a vertical swipe scroll the dashboard; taps still select rooms */
+      touch-action: pan-y;
     }
     canvas.map.rooms {
       cursor: pointer;
@@ -1010,15 +1053,48 @@ export class MqttVacuumCard extends LitElement {
       box-shadow: 0 8px 32px rgba(0, 0, 0, 0.35);
     }
     dialog.more[open] {
-      animation: dialog-in 0.2s ease-out;
+      animation: dialog-in 0.25s cubic-bezier(0.2, 0, 0, 1);
+    }
+    dialog.more.closing {
+      animation: dialog-out 0.18s ease-in forwards;
     }
     dialog.more::backdrop {
       background: rgba(0, 0, 0, 0.45);
+      animation: backdrop-in 0.25s ease-out;
+    }
+    dialog.more.closing::backdrop {
+      animation: backdrop-out 0.18s ease-in forwards;
     }
     @keyframes dialog-in {
       from {
         opacity: 0;
-        transform: translateY(16px) scale(0.98);
+        transform: translateY(24px) scale(0.96);
+      }
+    }
+    @keyframes dialog-out {
+      to {
+        opacity: 0;
+        transform: translateY(24px) scale(0.96);
+      }
+    }
+    @keyframes backdrop-in {
+      from {
+        opacity: 0;
+      }
+    }
+    @keyframes backdrop-out {
+      to {
+        opacity: 0;
+      }
+    }
+    @keyframes sheet-in {
+      from {
+        transform: translateY(100%);
+      }
+    }
+    @keyframes sheet-out {
+      to {
+        transform: translateY(100%);
       }
     }
     .dialog-body {
@@ -1049,6 +1125,13 @@ export class MqttVacuumCard extends LitElement {
         margin: 0;
         border-radius: 0;
       }
+      /* on phones it slides up from the bottom, like Home Assistant's own pop-ups */
+      dialog.more[open] {
+        animation: sheet-in 0.3s cubic-bezier(0.2, 0, 0, 1);
+      }
+      dialog.more.closing {
+        animation: sheet-out 0.22s ease-in forwards;
+      }
       /* keep clear of the iPhone notch / Dynamic Island and the home bar */
       .dialog-body {
         padding-top: max(16px, env(safe-area-inset-top));
@@ -1061,7 +1144,9 @@ export class MqttVacuumCard extends LitElement {
       .options-wrap {
         transition: none;
       }
-      dialog.more[open] {
+      dialog.more[open],
+      dialog.more.closing,
+      dialog.more::backdrop {
         animation: none;
       }
     }
@@ -1122,11 +1207,18 @@ export class MqttVacuumCard extends LitElement {
       position: absolute;
       right: 8px;
       top: 8px;
+      min-height: 36px;
       border: 0;
-      border-radius: 8px;
-      padding: 8px 12px;
+      border-radius: 18px;
+      padding: 0 14px 0 10px;
       background: var(--card-background-color);
-      font-size: 12px;
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+      font-size: 13px;
+      font-weight: 500;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      --mdc-icon-size: 18px;
     }
     .startbar {
       display: flex;
