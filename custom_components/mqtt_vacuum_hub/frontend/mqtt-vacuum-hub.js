@@ -587,8 +587,8 @@ var dt=globalThis,pt=dt.ShadowRoot&&(dt.ShadyCSS===void 0||dt.ShadyCSS.nativeSha
     .room-icon {
       position: absolute;
       transform: translate(-50%, -50%);
-      width: 30px;
-      height: 30px;
+      width: 24px;
+      height: 24px;
       border-radius: 50%;
       background: var(--mvh-label-bg, var(--card-background-color, #fff));
       color: var(--primary-text-color);
@@ -596,19 +596,19 @@ var dt=globalThis,pt=dt.ShadowRoot&&(dt.ShadyCSS===void 0||dt.ShadyCSS.nativeSha
       align-items: center;
       justify-content: center;
       pointer-events: none;
-      --mdc-icon-size: 18px;
+      --mdc-icon-size: 15px;
       box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
     }
     .room-order {
       position: absolute;
-      top: -6px;
-      right: -9px;
-      min-width: 18px;
-      height: 18px;
-      border-radius: 9px;
+      top: -7px;
+      right: -10px;
+      min-width: 16px;
+      height: 16px;
+      border-radius: 8px;
       background: var(--primary-color);
       color: var(--text-primary-color, #fff);
-      font-size: 11px;
+      font-size: 10px;
       font-weight: 700;
       display: flex;
       align-items: center;
