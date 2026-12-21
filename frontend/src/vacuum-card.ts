@@ -711,10 +711,10 @@ export class MqttVacuumCard extends LitElement {
               : html`<ha-icon icon=${ICON[kind]}></ha-icon>`;
       // up and to the side of the robot/dock, but always inside the map
       const [W, H] = this._layout.split("x").map(Number);
-      let left = side === "left" ? pos[0] - 34 : pos[0] + 8;
-      let top = pos[1] - 40;
+      let left = side === "left" ? pos[0] - 24 : pos[0] - 2;
+      let top = pos[1] - 29;
       left = Math.max(4, Math.min(W - 30, left));
-      if (top < 4) top = pos[1] + 14;
+      if (top < 4) top = pos[1] + 8;
       top = Math.min(H - 30, top);
       return html`<div
         class="badge ${kind}"
