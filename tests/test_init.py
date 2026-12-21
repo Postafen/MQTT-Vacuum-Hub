@@ -23,7 +23,7 @@ BASE = "valetudo/RobotOne"
 
 @pytest.fixture
 async def robot_entry(hass: HomeAssistant, mqtt_mock):
-    kitchen = ar.async_get(hass).async_create("Kitchen")
+    kitchen = ar.async_get(hass).async_create("Kitchen", icon="mdi:stove")
     entry = MockConfigEntry(
         domain=DOMAIN,
         title="Example Robot",
@@ -57,6 +57,7 @@ async def test_websocket_subscribe_streams_state(hass, robot_entry, hass_ws_clie
     assert res["success"]
     assert res["result"][0]["entry_id"] == entry.entry_id
     assert res["result"][0]["area_names"] == {"16": "Kitchen"}
+    assert res["result"][0]["area_icons"] == {"16": "mdi:stove"}
 
     await ws.send_json({"id": 2, "type": f"{DOMAIN}/subscribe", "entry_id": entry.entry_id})
     assert (await ws.receive_json())["success"]

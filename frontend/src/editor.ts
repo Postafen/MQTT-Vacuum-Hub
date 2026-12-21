@@ -8,6 +8,7 @@ const LABELS: Record<string, string> = {
   mirror_x: "Mirror left–right",
   mirror_y: "Mirror up–down",
   animations: "Animate the robot and dock status",
+  room_icons: "Show rooms as their Home Assistant area icon instead of their name",
   camera_entity: "Camera (optional, adds a camera view with a joystick)",
 };
 
@@ -74,6 +75,7 @@ export class MqttVacuumCardEditor extends LitElement {
       },
       { name: "camera_entity", selector: { entity: { domain: "camera" } } },
       { name: "animations", selector: { boolean: {} } },
+      { name: "room_icons", selector: { boolean: {} } },
     ];
     return html`
       <ha-form
@@ -94,7 +96,7 @@ export class MqttVacuumCardEditor extends LitElement {
     const rot = Number(raw.rotate) || 0;
     if (rot) raw.rotate = rot;
     else delete raw.rotate;
-    for (const k of ["title", "mirror_x", "mirror_y", "camera_entity"]) if (!raw[k]) delete raw[k];
+    for (const k of ["title", "mirror_x", "mirror_y", "camera_entity", "room_icons"]) if (!raw[k]) delete raw[k];
     if (raw.animations !== false) delete raw.animations; // on is the default
     const config = raw as unknown as VacuumCardConfig;
     this.dispatchEvent(new CustomEvent("config-changed", { detail: { config }, bubbles: true, composed: true }));

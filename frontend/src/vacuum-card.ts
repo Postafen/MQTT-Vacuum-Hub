@@ -326,6 +326,7 @@ export class MqttVacuumCard extends LitElement {
       zones: [],
       draftZone: this._draft,
       target: this._mode === "goto" ? this._target : null,
+      iconRooms: this._iconRooms(),
     });
     // zone handles are HTML on top of the canvas; re-render them when the map size changes
     const layout = `${w}x${h}`;
@@ -610,7 +611,7 @@ export class MqttVacuumCard extends LitElement {
               @pointercancel=${() => ((this._pointer = null), (this._draft = null))}
             ></canvas>`
           : html`<div class="msg">Waiting for the map…</div>`}
-        ${camView ? nothing : this._renderBadges()}
+        ${camView ? nothing : this._renderRoomIcons()} ${camView ? nothing : this._renderBadges()}
         ${camView ? nothing : this._renderZones()}
         ${!camView && this._mode === "zone" && this._map && this._zones.length < 5
           ? html`<button class="map-btn" @click=${() => this._addZone()}>
@@ -730,6 +731,30 @@ export class MqttVacuumCard extends LitElement {
     const rk = this._robotBadge();
     const dk = this._dockBadge();
     return html`${robot && rk ? badge(rk, robot, "left") : nothing}${dock && dk ? badge(dk, dock, "right") : nothing}`;
+  }
+
+  /** Rooms shown with their Home Assistant area icon instead of their name. */
+  private _iconRooms(): string[] {
+    if (!this._config?.room_icons) return [];
+    const icons = this._info?.area_icons ?? {};
+    return Object.keys(this._state?.segments ?? {}).filter((id) => icons[id]);
+  }
+
+  private _renderRoomIcons() {
+    const ids = this._iconRooms();
+    if (!ids.length || !this._view || !this._layout) return nothing;
+    const icons = this._info!.area_icons!;
+    const selected = this._mode === "rooms" ? this._selected : [];
+    return this._view
+      .labelSpots()
+      .filter((p) => ids.includes(p.id))
+      .map((p) => {
+        const order = selected.indexOf(p.id);
+        return html`<div class="room-icon" style="left:${p.x}px;top:${p.y}px" role="img" aria-label=${this._roomName(p.id)} title=${this._roomName(p.id)}>
+          <ha-icon icon=${icons[p.id]}></ha-icon>
+          ${order >= 0 ? html`<span class="room-order">${order + 1}</span>` : nothing}
+        </div>`;
+      });
   }
 
   private _renderLegend() {
@@ -1584,6 +1609,36 @@ export class MqttVacuumCard extends LitElement {
       dialog.more::backdrop {
         animation: none;
       }
+    }
+    .room-icon {
+      position: absolute;
+      transform: translate(-50%, -50%);
+      width: 30px;
+      height: 30px;
+      border-radius: 50%;
+      background: var(--mvh-label-bg, var(--card-background-color, #fff));
+      color: var(--primary-text-color);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+      --mdc-icon-size: 18px;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+    }
+    .room-order {
+      position: absolute;
+      top: -6px;
+      right: -9px;
+      min-width: 18px;
+      height: 18px;
+      border-radius: 9px;
+      background: var(--primary-color);
+      color: var(--text-primary-color, #fff);
+      font-size: 11px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
     }
     .badge {
       position: absolute;

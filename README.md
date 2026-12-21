@@ -48,6 +48,7 @@ mirror_x: false             # optional: flip the map left–right
 mirror_y: false             # optional: flip the map up–down
 animations: true            # optional: animated status badges on the robot and dock
 camera_entity: camera.hallway # optional: adds a camera view with a joystick for driving by hand
+room_icons: false           # optional: show rooms linked to an area as that area's icon instead of its name
 ```
 
 All options can also be set in the card's visual editor.

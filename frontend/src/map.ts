@@ -40,6 +40,7 @@ export interface Overlay {
   zones: [number, number, number, number][]; // cm
   draftZone: [number, number, number, number] | null;
   target: [number, number] | null; // cm
+  iconRooms?: string[]; // rooms the card shows as an icon on top of the canvas instead of a text label
 }
 
 interface Row {
@@ -339,21 +340,27 @@ export class MapView {
     }
 
     if (robot) {
+      // flat, like the dock marker: white disc, dark laser sensor, bumper arc in front
       const { x, y, angle } = robot as { x: number; y: number; angle: number };
       ctx.save();
       ctx.translate(x, y);
       ctx.rotate(((angle - 90) * Math.PI) / 180);
       ctx.beginPath();
       ctx.arc(0, 0, 8 * s, 0, Math.PI * 2);
-      ctx.fillStyle = c.robot;
+      ctx.fillStyle = c.labelBg;
       ctx.fill();
-      ctx.lineWidth = 3 * s;
-      ctx.strokeStyle = c.primary;
+      ctx.lineWidth = 1.5 * s;
+      ctx.strokeStyle = c.text;
       ctx.stroke();
       ctx.beginPath();
-      ctx.moveTo(3 * s, 0);
-      ctx.lineTo(7 * s, 0);
-      ctx.lineWidth = 2 * s;
+      ctx.arc(-1.2 * s, 0, 2.8 * s, 0, Math.PI * 2);
+      ctx.fillStyle = c.text;
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(0, 0, 5.6 * s, -0.9, 0.9);
+      ctx.lineWidth = 1.8 * s;
+      ctx.lineCap = "round";
+      ctx.strokeStyle = c.primary;
       ctx.stroke();
       ctx.restore();
     }
@@ -384,6 +391,7 @@ export class MapView {
       const label = o.labels[id] ?? l.name ?? "";
       const [sx, sy] = this.toScreen(l.mid[0]! + 0.5, l.mid[1]! + 0.5);
       const order = o.selected.indexOf(id);
+      if (o.iconRooms?.includes(id)) continue;
       if (label) {
         ctx.font = "500 12px Roboto, system-ui, sans-serif";
         const tw = ctx.measureText(label).width;
@@ -405,6 +413,17 @@ export class MapView {
         ctx.fillText(String(order + 1), bx, sy - 9.5);
       }
     }
+  }
+
+  /** Where each room's label goes, in screen space (CSS px inside the canvas). */
+  labelSpots(): { id: string; x: number; y: number }[] {
+    const out: { id: string; x: number; y: number }[] = [];
+    for (const l of this.map.layers) {
+      if (l.type !== "segment" || l.segmentId == null || l.mid[0] == null) continue;
+      const [x, y] = this.toScreen(l.mid[0]! + 0.5, l.mid[1]! + 0.5);
+      out.push({ id: String(l.segmentId), x, y });
+    }
+    return out;
   }
 
   private offX = 0;

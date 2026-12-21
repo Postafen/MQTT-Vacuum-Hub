@@ -183,11 +183,14 @@ class Robot:
     def info(self) -> dict[str, Any]:
         """Static info for the card: names, links and area names."""
         registry = ar.async_get(self.hass)
-        area_names = {}
+        area_names: dict[str, str] = {}
+        area_icons: dict[str, str] = {}
         for seg, area_id in self.areas.items():
             area = registry.async_get_area(area_id)
             if area:
                 area_names[seg] = area.name
+                if area.icon:
+                    area_icons[seg] = area.icon
         return {
             "entry_id": self.entry_id,
             "name": self.name,
@@ -199,6 +202,7 @@ class Robot:
             ),
             "areas": self.areas,
             "area_names": area_names,
+            "area_icons": area_icons,
         }
 
     async def async_manual(self, action: str, velocity: float = 0, angle: float = 0) -> None:
