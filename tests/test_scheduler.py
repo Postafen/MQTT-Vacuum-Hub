@@ -13,7 +13,7 @@ from homeassistant.core import HomeAssistant
 
 from custom_components.mqtt_vacuum_hub.const import DOMAIN, SCHEDULER
 
-from .conftest import map_payload
+from .conftest import KITCHEN_LANES, map_payload
 
 pytestmark = pytest.mark.usefixtures("auto_enable_custom_integrations")
 
@@ -119,7 +119,7 @@ async def test_waits_for_empty_house_pauses_and_resumes(hass, setup, freezer, mq
     assert clean[0]["segment_ids"] == ["17"]
     status(hass, "cleaning")
     await hass.async_block_till_done()
-    scheduler.data["runs"][plan["id"]]["visited"] = ["16", "17"]  # it got into both rooms
+    scheduler.data["runs"][plan["id"]]["coverage"] = {"16": 0.9, "17": 0.85}  # it covered both rooms
     status(hass, "docked")
     await hass.async_block_till_done()
     await tick(hass, scheduler, freezer, "11:40")
@@ -212,13 +212,13 @@ async def test_blocked_room_is_noted_but_the_run_counts_as_done(hass, setup, fre
     assert run["state"] == "running" and run["planned_rooms"] == ["16", "17"]
     status(hass, "cleaning")
     await hass.async_block_till_done()
-    # the robot is in the Kitchen (see the test map) for a while, and never gets into the Living room
-    async_fire_mqtt_message(hass, f"{BASE}/MapData/map-data", map_payload())
+    # it cleans the Kitchen in lanes, and never gets into the Living room
+    async_fire_mqtt_message(hass, f"{BASE}/MapData/map-data", map_payload(KITCHEN_LANES))
     await hass.async_block_till_done()
     freezer.tick(30)
-    async_fire_mqtt_message(hass, f"{BASE}/MapData/map-data", map_payload())
+    async_fire_mqtt_message(hass, f"{BASE}/MapData/map-data", map_payload(KITCHEN_LANES))
     await hass.async_block_till_done()
-    assert run["visited"] == ["16"]
+    assert run["coverage"]["16"] > 0.8 and run["coverage"]["17"] < 0.15
     status(hass, "docked")
     await hass.async_block_till_done()
     await tick(hass, scheduler, freezer, "10:30")

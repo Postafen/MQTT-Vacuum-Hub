@@ -20,6 +20,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .cleaned import CleanedToday, is_mopping
+from .coverage import Coverage
 from .const import CONF_AREAS, CONF_HOST, CONF_IDENTIFIER, CONF_KNOWN_SEGMENTS, CONF_PREFIX, DOMAIN
 from .valetudo import (
     CHANGED_MAP,
@@ -35,6 +36,7 @@ from .valetudo import (
 
 _LOGGER = logging.getLogger(__name__)
 
+COVERAGE_EVERY = 10  # seconds between working out how much of each room is covered
 DOCK_POLL = 0.25  # seconds between status checks while docking after manual control
 DOCK_SETTLE = 1.0  # extra wait after manual control has ended
 
@@ -55,6 +57,9 @@ class Robot:
         self._unsub: Callable[[], None] | None = None
         self.rest_capabilities: list[str] = []
         self.cleaned = CleanedToday()
+        self.coverage = Coverage()
+        self._coverage_at = 0.0
+        self._coverage: dict[str, float] = {}
         self._cleaned_store: Store[dict[str, Any]] = Store(hass, 1, f"{DOMAIN}.cleaned_{entry.entry_id}")
 
     @property
@@ -79,6 +84,24 @@ class Robot:
         today = dt_util.now().date().isoformat()
         return {**self.state.summary(), "cleaned_today": self.cleaned.rooms_on(today), "cleaned_date": today}
 
+    def room_coverage(self, fresh: bool = False) -> dict[str, float]:
+        """Share of each room the robot's path has covered this run (0 to 1), at most 10 s old."""
+        now = time.monotonic()
+        if self.state.map and (fresh or now - self._coverage_at >= COVERAGE_EVERY):
+            self._coverage_at = now
+            self._coverage = self.coverage.rooms(self.state.map.get("layers", []))
+        return self._coverage
+
+    @callback
+    def _update_coverage(self) -> None:
+        m = self.state.map
+        if not m:
+            return
+        path = next((e["points"] for e in m.get("entities", []) if e.get("type") == "path"), None)
+        if path is None:
+            return
+        self.coverage.update(path, m.get("pixelSize") or 5)
+
     @callback
     def _track_cleaned(self) -> bool:
         summary = self.state.summary()
@@ -88,6 +111,7 @@ class Robot:
             cleaning=summary["status"] == "cleaning",
             room=robot_segment(self.state.map),
             mopping=is_mopping(summary),
+            coverage=self.room_coverage(),
         )
         if changed:
             self._cleaned_store.async_delay_save(self.cleaned.as_dict, 10)
@@ -145,6 +169,8 @@ class Robot:
             _LOGGER.warning("Map from %s could not be read: %s", self.name, self.state.map_error)
         if CHANGED_SEGMENTS in changed:
             self._check_rooms()
+        if CHANGED_MAP in changed:
+            self._update_coverage()
         if (CHANGED_MAP in changed or CHANGED_STATE in changed) and self._track_cleaned():
             changed = changed | {CHANGED_STATE}
         if changed:

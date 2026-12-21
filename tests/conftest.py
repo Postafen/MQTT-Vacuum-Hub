@@ -60,5 +60,12 @@ def make_map() -> dict:
     }
 
 
-def map_payload() -> bytes:
-    return zlib.compress(json.dumps(make_map()).encode())
+# back-and-forth lanes across the Kitchen (cm), like a robot cleaning it
+KITCHEN_LANES = [v for i in range(6) for v in ((60, 70 + 25 * i, 165, 70 + 25 * i) if i % 2 == 0 else (165, 70 + 25 * i, 60, 70 + 25 * i))]
+
+
+def map_payload(path: list[float] | None = None) -> bytes:
+    m = make_map()
+    if path is not None:
+        next(e for e in m["entities"] if e["type"] == "path")["points"] = path
+    return zlib.compress(json.dumps(m).encode())

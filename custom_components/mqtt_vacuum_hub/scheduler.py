@@ -49,7 +49,8 @@ _LOGGER = logging.getLogger(__name__)
 STORAGE_VERSION = 1
 TICK = timedelta(seconds=30)
 ROOM_DONE_SECONDS = 60  # time spent in a room before it counts as cleaned (and isn't redone after a pause)
-ROOM_VISITED_SECONDS = 15  # time spent in a room before it counts as reached (for "some rooms missed")
+ROOM_VISITED_SECONDS = 15  # without a path: time in a room before it counts as reached
+MISSED_BELOW = 0.15  # with a path: a planned room less covered than this wasn't reached
 HISTORY_DAYS = 60
 FINAL = (DONE, PARTIAL, MISSED, MOVED, SKIPPED, STOPPED, ERROR)
 CLEANING = ("cleaning", "moving", "returning")
@@ -496,8 +497,14 @@ class Scheduler:
                 run["area"] = round((stats.get("area") or 0) / 10000)
                 run["minutes"] = round((stats.get("time") or 0) / 60)
                 # rooms it was meant to clean but never got into (a closed door, a blocked doorway)
-                reached = set(run.get("visited", [])) | set(run.get("done_rooms", []))
-                missed = [r for r in run.get("planned_rooms", []) if r not in reached] if reached else []
+                coverage = run.setdefault("coverage", {})
+                for seg, share in robot.room_coverage(fresh=True).items():
+                    coverage[seg] = max(share, coverage.get(seg, 0))
+                if coverage:
+                    missed = [r for r in run.get("planned_rooms", []) if coverage.get(r, 0) < MISSED_BELOW]
+                else:  # no path from this robot: go by time spent in each room
+                    reached = set(run.get("visited", [])) | set(run.get("done_rooms", []))
+                    missed = [r for r in run.get("planned_rooms", []) if r not in reached] if reached else []
                 if missed:
                     names = robot.info()["area_names"]
                     run["missed_rooms"] = missed
@@ -548,6 +555,11 @@ class Scheduler:
         if not active:
             return
         plan, run = active
+        # how much of each room the path covered; keep the best seen (a pause can start a new path)
+        best = run.setdefault("coverage", {})
+        for seg, share in robot.room_coverage().items():
+            if share > best.get(seg, 0):
+                best[seg] = share
         room = robot_segment(robot.state.map)
         now = dt_util.now()
         if room == run.get("room"):

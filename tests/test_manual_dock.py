@@ -68,7 +68,7 @@ async def test_dock_gives_up_with_a_clear_error(hass, robot, mqtt_mock):
 
 
 async def test_rooms_cleaned_today_reach_the_card(hass, robot, mqtt_mock):
-    from .conftest import map_payload
+    from .conftest import KITCHEN_LANES, map_payload
 
     clock = {"t": 1000.0}
     with patch.object(robot_module.time, "monotonic", lambda: clock["t"]):
@@ -77,7 +77,8 @@ async def test_rooms_cleaned_today_reach_the_card(hass, robot, mqtt_mock):
         status(hass, "cleaning")
         await hass.async_block_till_done()
         clock["t"] += 60
-        async_fire_mqtt_message(hass, f"{BASE}/MapData/map-data", map_payload())
+        # it has driven lanes all over the Kitchen
+        async_fire_mqtt_message(hass, f"{BASE}/MapData/map-data", map_payload(KITCHEN_LANES))
         await hass.async_block_till_done()
     summary = robot.summary()
     assert summary["cleaned_today"] == {"16": "mop"}

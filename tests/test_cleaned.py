@@ -50,3 +50,13 @@ def test_is_mopping():
     water = lambda w, mop: {"presets": {"WaterUsageControlCapability": {"value": w}}, "attachments": {"mop": mop}}  # noqa: E731
     assert is_mopping(water("medium", True))
     assert not is_mopping(water("off", True)) and not is_mopping(water("high", False))
+
+
+def test_coverage_decides_when_there_is_a_path():
+    c = CleanedToday()
+    # half the Kitchen covered counts, a quick pass through the Living room doesn't
+    assert c.update(today=DAY, now=0, cleaning=True, room="16", mopping=False, coverage={"16": 0.62, "17": 0.08})
+    assert c.rooms_on(DAY) == {"16": "vacuum"}
+    # not while docked, even if the path from the last run is still on the map
+    c2 = CleanedToday()
+    assert not c2.update(today=DAY, now=0, cleaning=False, room=None, mopping=False, coverage={"16": 0.9})

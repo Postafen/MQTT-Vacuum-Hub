@@ -8,7 +8,8 @@ from __future__ import annotations
 
 from typing import Any
 
-DWELL_SECONDS = 45  # time in a room, while cleaning, before it counts as cleaned
+DWELL_SECONDS = 45  # without a path: time in a room, while cleaning, before it counts as cleaned
+CLEANED_SHARE = 0.5  # with a path: share of the room covered before it counts as cleaned
 MOP_MODES = ("mop", "vacuum_and_mop", "vacuum_then_mop")
 
 
@@ -38,12 +39,38 @@ class CleanedToday:
     def rooms_on(self, today: str) -> dict[str, str]:
         return dict(self.rooms) if self.date == today else {}
 
-    def update(self, *, today: str, now: float, cleaning: bool, room: str | None, mopping: bool) -> bool:
-        """Feed the robot's current state. Returns True when the list changed."""
+    def _mark(self, room: str, mopping: bool) -> bool:
+        want = "mop" if mopping or self.rooms.get(room) == "mop" else "vacuum"
+        if self.rooms.get(room) == want:
+            return False
+        self.rooms[room] = want
+        return True
+
+    def update(
+        self,
+        *,
+        today: str,
+        now: float,
+        cleaning: bool,
+        room: str | None,
+        mopping: bool,
+        coverage: dict[str, float] | None = None,
+    ) -> bool:
+        """Feed the robot's current state. Returns True when the list changed.
+
+        With `coverage` (share of each room covered by the path this run) a room counts
+        once enough of it is covered; without it, once the robot has spent a while in it.
+        """
         changed = False
         if self.date != today:
             changed = bool(self.rooms)
             self.date, self.rooms = today, {}
+        if coverage:
+            if cleaning:
+                for seg, share in coverage.items():
+                    if share >= CLEANED_SHARE:
+                        changed |= self._mark(seg, mopping)
+            return changed
         if not cleaning or room is None:
             self._room = self._since = None
             return changed
@@ -51,8 +78,5 @@ class CleanedToday:
             self._room, self._since = room, now
             return changed
         if self._since is not None and now - self._since >= DWELL_SECONDS:
-            want = "mop" if mopping or self.rooms.get(room) == "mop" else "vacuum"
-            if self.rooms.get(room) != want:
-                self.rooms[room] = want
-                changed = True
+            changed |= self._mark(room, mopping)
         return changed
