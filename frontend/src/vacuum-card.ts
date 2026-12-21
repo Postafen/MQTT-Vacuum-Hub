@@ -114,9 +114,10 @@ export class MqttVacuumCard extends LitElement {
     this._resize = undefined;
   }
 
-  protected updated(changed: PropertyValues) {
-    if (changed.has("hass")) this._subscribe();
-    if (changed.has("_map") || changed.has("_config"))
+  protected willUpdate(changed: PropertyValues) {
+    // Build the map view before rendering, so the HTML on top of the map (status badges,
+    // room icons) is placed for the same map the canvas draws in this update.
+    if (changed.has("_map") || changed.has("_config")) {
       this._view = this._map
         ? new MapView(this._map, {
             rotate: (Number(this._config?.rotate) || 0) as 0 | 90 | 180 | 270,
@@ -124,6 +125,13 @@ export class MqttVacuumCard extends LitElement {
             mirrorY: !!this._config?.mirror_y,
           })
         : undefined;
+      const [w, h] = (this._layout || "").split("x").map(Number);
+      if (this._view && w && h) this._view.fit(w, h);
+    }
+  }
+
+  protected updated(changed: PropertyValues) {
+    if (changed.has("hass")) this._subscribe();
     this._drawMap();
     if (changed.has("_moreOpen")) {
       const dlg = this.renderRoot.querySelector<HTMLDialogElement>("dialog.more");
@@ -1000,7 +1008,7 @@ export class MqttVacuumCard extends LitElement {
     const quick = op ? QUICK_MODES.filter((m) => op.options.includes(m)) : [];
     const [title, sub] = this._summary();
     let label = "Start";
-    if (this._running && s.status !== "returning") label = "Pause";
+    if (this._running) label = "Pause";
     else if (s.status === "paused") label = "Resume";
     else if (this._mode === "goto") label = "Go";
     const showStop = this._running || s.status === "paused";

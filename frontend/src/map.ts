@@ -160,11 +160,9 @@ export class MapView {
     canvas.height = Math.round(cssHeight * dpr);
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
-    this.scale = Math.min(cssWidth / this.vw, cssHeight / this.vh);
-    const offX = (cssWidth - this.vw * this.scale) / 2;
-    const offY = (cssHeight - this.vh * this.scale) / 2;
-    this.offX = offX;
-    this.offY = offY;
+    this.fit(cssWidth, cssHeight);
+    const offX = this.offX;
+    const offY = this.offY;
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, cssWidth, cssHeight);
@@ -424,6 +422,13 @@ export class MapView {
       out.push({ id: String(l.segmentId), x, y });
     }
     return out;
+  }
+
+  /** Scale and centre the map in a box; called before drawing, and before laying out HTML on top. */
+  fit(cssWidth: number, cssHeight: number) {
+    this.scale = Math.min(cssWidth / this.vw, cssHeight / this.vh);
+    this.offX = (cssWidth - this.vw * this.scale) / 2;
+    this.offY = (cssHeight - this.vh * this.scale) / 2;
   }
 
   private offX = 0;
