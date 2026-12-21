@@ -88,6 +88,7 @@ def new_plan(robot: str, name: str = "New plan") -> dict[str, Any]:
             "end": {"enabled": False, "message": DEFAULT_MESSAGES["end"], "to": []},
         },
         "skip_next": False,
+        "skip_dates": [],  # days you skipped in the calendar, "YYYY-MM-DD"
     }
 
 
@@ -121,6 +122,7 @@ def normalize_plan(plan: dict[str, Any]) -> dict[str, Any]:
     if "only_when_away" not in (plan.get("presence") or {}):
         out["presence"]["only_when_away"] = False
     out["skip_overlap"] = bool(out.get("skip_overlap"))
+    out["skip_dates"] = sorted({d for d in (out.get("skip_dates") or []) if parse_day(str(d))})
     out["name"] = str(out.get("name") or "Plan")[:60]
     return out
 
@@ -170,8 +172,13 @@ def _strength(plan: dict[str, Any], all_rooms: list[str]) -> tuple:
     return (len(_work(plan)), len(plan["rooms"] or all_rooms), -(int(h) * 60 + int(m)), plan["id"])
 
 
+def skipped_on(plan: dict[str, Any], day: date | None) -> bool:
+    """Did you skip this plan on this day in the calendar?"""
+    return day is not None and day.isoformat() in (plan.get("skip_dates") or [])
+
+
 def effective_rooms(
-    plan: dict[str, Any], same_day: list[dict[str, Any]], all_rooms: list[str]
+    plan: dict[str, Any], same_day: list[dict[str, Any]], all_rooms: list[str], day: date | None = None
 ) -> list[str] | None:
     """Rooms this plan should actually clean on a day, or None if it's skipped.
 
@@ -189,7 +196,10 @@ def effective_rooms(
     others = [
         o
         for o in same_day
-        if o["id"] != plan["id"] and o["robot"] == plan["robot"] and not o.get("skip_next")
+        if o["id"] != plan["id"]
+        and o["robot"] == plan["robot"]
+        and not o.get("skip_next")
+        and not skipped_on(o, day)
     ]
     dropped = set()
     for room in mine:
@@ -281,9 +291,9 @@ def calendar(
             item: dict[str, Any] = {"plan": plan["id"], "status": PLANNED}
             if not auto:
                 item["status"] = OFF
-            elif it["first"] and plan.get("skip_next"):
-                item.update(status=SKIPPED, detail="Skipped by you")
-            elif effective_rooms(plan, same_day, rooms_by_robot.get(plan["robot"], [])) is None:
+            elif (it["first"] and plan.get("skip_next")) or skipped_on(plan, d):
+                item.update(status=SKIPPED, detail="Skipped by you", by_you=True)
+            elif effective_rooms(plan, same_day, rooms_by_robot.get(plan["robot"], []), d) is None:
                 item.update(status=SKIPPED, detail="Another plan already cleans these rooms that day")
             by_day[d].append(item)
 
@@ -297,6 +307,7 @@ def next_run_text(
     days = future_due_days(plan, today, today + timedelta(days=60), last_done, moved_to)
     if plan.get("skip_next") and days:
         days = days[1:]
+    days = [d for d in days if not skipped_on(plan, d)]
     return days[0].isoformat() if days else None
 
 

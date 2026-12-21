@@ -20,6 +20,7 @@ export interface Plan {
   skip_overlap: boolean;
   notify: { reminder: NotifyCfg; start: NotifyCfg; end: NotifyCfg };
   skip_next: boolean;
+  skip_dates?: string[];
 }
 
 export interface Run {
@@ -50,6 +51,7 @@ export interface DayItem {
   plan: string;
   status: string;
   detail?: string;
+  by_you?: boolean; // skipped from the calendar or with skip next
 }
 
 export interface Schedule {

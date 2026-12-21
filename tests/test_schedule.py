@@ -113,7 +113,7 @@ def test_calendar_off_and_skip_next():
     days = calendar(
         [p], today=MON, weeks=1, last_done={}, moved={}, history=[], today_runs={}, rooms_by_robot={}, auto=True
     )
-    assert days[0]["items"] == [{"plan": "p", "status": SKIPPED, "detail": "Skipped by you"}]
+    assert days[0]["items"] == [{"plan": "p", "status": SKIPPED, "detail": "Skipped by you", "by_you": True}]
     assert days[1]["items"] == [{"plan": "p", "status": PLANNED}]
     assert next_run_text(p, MON, None, None) == "2026-12-15"
     off = calendar(
@@ -195,3 +195,16 @@ def test_old_default_messages_are_upgraded_but_own_texts_kept():
     assert old["notify"]["reminder"]["message"] == DEFAULT_MESSAGES["reminder"]
     own = normalize_plan({"robot": "r", "notify": {"reminder": {"message": "Toys off the floor!"}}})
     assert own["notify"]["reminder"]["message"] == "Toys off the floor!"
+
+
+def test_skip_dates():
+    p = plan(id="p", repeat={"type": "weekly", "days": [0, 1, 2, 3, 4, 5, 6]}, skip_dates=["2026-12-15", "bad"])
+    assert p["skip_dates"] == ["2026-12-15"]
+    days = calendar([p], today=MON, weeks=1, last_done={}, moved={}, history=[], today_runs={}, rooms_by_robot={}, auto=True)
+    assert days[1]["items"][0]["status"] == SKIPPED and days[2]["items"][0]["status"] == PLANNED
+    assert next_run_text(p, date(2026, 12, 15), None, None) == "2026-12-16"
+    # a skipped whole-home mop doesn't take the kitchen from the kitchen plan that day
+    whole = plan(id="whole", mode={"operation_mode": "mop"}, skip_dates=["2026-12-18"])
+    kitchen = plan(id="k", rooms=["16"], mode={"operation_mode": "mop"}, skip_overlap=True)
+    assert effective_rooms(kitchen, [kitchen, whole], ["16", "17"], date(2026, 12, 18)) == ["16"]
+    assert effective_rooms(kitchen, [kitchen, whole], ["16", "17"], date(2026, 12, 25)) is None

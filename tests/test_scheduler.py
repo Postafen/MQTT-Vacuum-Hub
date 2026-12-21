@@ -229,3 +229,37 @@ async def test_blocked_room_is_noted_but_the_run_counts_as_done(hass, setup, fre
     assert calls[-1].data["message"] == "Example Robot finished cleaning the Kitchen. Couldn't reach the Living room."
     day = next(d for d in scheduler.snapshot()["calendar"] if d["date"] == THURSDAY)
     assert day["items"] == [{"plan": plan["id"], "status": "partial", "detail": "Couldn't reach the Living room"}]
+
+
+async def test_skip_a_day_from_the_calendar_and_undo_it(hass, setup, freezer, mqtt_mock):
+    scheduler, entry, _ = setup
+    plan = await scheduler.async_save_plan(
+        weekly_plan(entry, notify={}, repeat={"type": "weekly", "days": [3, 4]}, presence={"only_when_away": True})
+    )
+    await tick(hass, scheduler, freezer, "08:40")
+    assert scheduler.data["runs"][plan["id"]]["state"] == "waiting"
+
+    def day(d):
+        return next(x for x in scheduler.snapshot()["calendar"] if x["date"] == d)["items"]
+
+    # skip today: today's waiting run is skipped; undo brings it back
+    await scheduler.async_skip_day(plan["id"], THURSDAY, True)
+    assert scheduler.data["runs"][plan["id"]]["state"] == "skipped"
+    assert day(THURSDAY)[0]["status"] == "skipped"
+    await scheduler.async_skip_day(plan["id"], THURSDAY, False)
+    assert scheduler.data["runs"][plan["id"]]["state"] == "waiting"
+    assert not [h for h in scheduler.data["history"] if h["plan"] == plan["id"]]
+
+    # skip tomorrow: shown as skipped by you, the next run moves on, and the day itself skips it
+    await scheduler.async_skip_day(plan["id"], "2026-12-18", True)
+    assert day("2026-12-18") == [{"plan": plan["id"], "status": "skipped", "detail": "Skipped by you", "by_you": True}]
+    freezer.move_to("2026-12-18 09:30:00-08:00")
+    await scheduler._async_tick()
+    assert scheduler.data["runs"][plan["id"]]["state"] == "skipped"
+    # past skip days are tidied away
+    freezer.move_to("2026-12-19 09:30:00-08:00")
+    await scheduler._async_tick()
+    assert scheduler.plan(plan["id"])["skip_dates"] == []
+
+    with pytest.raises(Exception, match="passed"):
+        await scheduler.async_skip_day(plan["id"], "2026-12-17", True)

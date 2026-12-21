@@ -235,6 +235,36 @@ class Scheduler:
                 plan["skip_next"] = False
             self._changed()
 
+    async def async_skip_day(self, plan_id: str, day: str, skip: bool) -> None:
+        """Skip, or un-skip, one day of a plan from the calendar."""
+        plan = self.plan(plan_id)
+        if not plan or not parse_day(day):
+            raise CommandError("Plan or day not found")
+        today = dt_util.now().date().isoformat()
+        if day < today:
+            raise CommandError("That day has passed")
+        dates = set(plan.get("skip_dates") or [])
+        run = self.data["runs"].get(plan_id)
+        if skip:
+            dates.add(day)
+            if day == today and run and run["date"] == today and run["state"] in (WAITING, PAUSED):
+                self._finish(plan, run, SKIPPED, "Skipped by you")
+        else:
+            dates.discard(day)
+            if day == today and plan.get("skip_next"):
+                plan["skip_next"] = False
+            if day == today and run and run["date"] == today and run["state"] == SKIPPED and run.get("detail") == "Skipped by you":
+                # bring today's run back: it waits for its time window again
+                del self.data["runs"][plan_id]
+                for i in range(len(self.data["history"]) - 1, -1, -1):
+                    h = self.data["history"][i]
+                    if h["plan"] == plan_id and h["date"] == today and h["result"] == SKIPPED:
+                        del self.data["history"][i]
+                        break
+        plan["skip_dates"] = sorted(dates)
+        self._changed()
+        await self._async_tick()
+
     async def async_set_auto(self, on: bool, resume: str | None = None) -> None:
         self.data["auto"] = on
         self.data["auto_resume"] = None if on else (resume or None)
@@ -374,6 +404,11 @@ class Scheduler:
                     self._changed()
                 return
 
+        for plan in self.data["plans"]:
+            if any(d < today.isoformat() for d in plan.get("skip_dates", [])):
+                plan["skip_dates"] = [d for d in plan["skip_dates"] if d >= today.isoformat()]
+                changed = True
+
         # yesterday's unfinished runs: missed, or moved to today
         for plan in self.data["plans"]:
             run = self.data["runs"].get(plan["id"])
@@ -398,14 +433,14 @@ class Scheduler:
             if run and run["date"] == today.isoformat():
                 continue
             robot = self._robots().get(plan["robot"])
-            rooms = effective_rooms(plan, due, list(robot.state.segments) if robot else [])
+            rooms = effective_rooms(plan, due, list(robot.state.segments) if robot else [], today)
             carried = self.data["carry"].pop(plan["id"], None)
             if carried and rooms is not None:
                 rooms = [r for r in carried if not rooms or r in rooms] or rooms
             run = {"date": today.isoformat(), "state": WAITING, "rooms": rooms, "done_rooms": []}
             self.data["runs"][plan["id"]] = run
             changed = True
-            if plan.get("skip_next"):
+            if plan.get("skip_next") or today.isoformat() in plan.get("skip_dates", []):
                 plan["skip_next"] = False
                 self._finish(plan, run, SKIPPED, "Skipped by you")
             elif rooms is None:

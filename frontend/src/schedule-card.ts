@@ -209,7 +209,6 @@ export class MqttScheduleCard extends LitElement {
 
   private _rule(plan: Plan): string {
     const parts: string[] = [];
-    if (this._robots.length > 1) parts.push(this._robot(plan.robot)?.name ?? "");
     const r = plan.repeat;
     if (r.type === "interval") parts.push(r.every === 1 ? "Every day" : `Every ${r.every} days`);
     else parts.push(r.days.length === 7 ? "Every day" : r.days.map((d) => WD[d]).join(", "));
@@ -421,15 +420,30 @@ export class MqttScheduleCard extends LitElement {
             ? items.map((it) => {
                 const plan = this._plans.find((p) => p.id === it.plan)!;
                 const bad = ["missed", "error", "partial"].includes(it.status);
+                const byYou = it.status === "skipped" && (it.by_you || it.detail === "Skipped by you");
+                const can = day >= d.today && (["planned", "waiting", "paused"].includes(it.status) || byYou);
                 return html`<div class="item">
                   <span class="dot solid" style="background:${this._color(it.plan)};border-color:${this._color(it.plan)}"></span>
-                  <span class="grow">${plan.name}${this._robots.length > 1 ? html` · ${this._robot(plan.robot)?.name}` : nothing}</span>
+                  <span class="grow">
+                    <span class="item-name">${plan.name}</span>
+                    ${this._robotTag(plan.robot)}
+                  </span>
                   <span class="st ${bad ? "bad" : it.status === "done" ? "ok" : ""}" title=${it.detail ?? ""}
-                    >${STATUS[it.status] ?? it.status}${it.detail && it.status !== "done" ? html`<br /><small>${it.detail}</small>` : nothing}</span
+                    >${STATUS[it.status] ?? it.status}${it.detail && it.status !== "done" && !byYou ? html`<br /><small>${it.detail}</small>` : nothing}</span
                   >
+                  <button
+                    class="small ${byYou ? "on" : ""}"
+                    ?disabled=${!can || this._busy === `skip:${it.plan}`}
+                    @click=${() => this._skipDay(it.plan, day, !byYou)}
+                  >
+                    ${byYou ? "Undo skip" : "Skip"}
+                  </button>
                 </div>`;
               })
-            : html`<div class="item muted">Nothing planned</div>`}
+            : html`<div class="item muted">
+                <span class="grow">Nothing planned</span>
+                <button class="small" disabled>Skip</button>
+              </div>`}
         </div>
       </div>
     `;
@@ -444,13 +458,13 @@ export class MqttScheduleCard extends LitElement {
       </button>`;
     return html`<div class="plans">
       ${plans.map((p) => {
-        const live = p.today && ["running", "waiting", "paused"].includes(p.today.state);
         return html`<div class="plan ${p.enabled && this._data!.auto ? "" : "dim"}">
           <div class="plan-top">
             <span class="dot solid big" style="background:${this._color(p.id)};border-color:${this._color(p.id)}"></span>
             <button class="plan-main" @click=${() => this._edit(p)} aria-label="Edit ${p.name}">
               <div class="plan-name">${p.name}</div>
               <div class="plan-rule">${this._rule(p)}</div>
+              ${this._robotTag(p.robot)}
             </button>
             <ha-switch
               aria-label="${p.name} on"
@@ -467,13 +481,6 @@ export class MqttScheduleCard extends LitElement {
             >
               Run now
             </button>
-            <button
-              class="small ${p.skip_next ? "on" : ""}"
-              ?disabled=${!p.enabled || (!p.next && !live)}
-              @click=${() => this._ws({ type: "skip_next", plan_id: p.id, skip: !p.skip_next })}
-            >
-              ${p.skip_next ? "Don't skip" : "Skip next"}
-            </button>
           </div>
         </div>`;
       })}
@@ -481,6 +488,20 @@ export class MqttScheduleCard extends LitElement {
   }
 
   // ------------------------------------------------------------ actions
+
+  private _robotTag(robotId: string) {
+    const r = this._robot(robotId);
+    if (!r) return nothing;
+    return html`<span class="robot-tag"><ha-icon icon="mdi:robot-vacuum"></ha-icon>${r.name}</span>`;
+  }
+
+  private async _skipDay(planId: string, date: string, skip: boolean) {
+    try {
+      await this._ws({ type: "skip_day", plan_id: planId, date, skip }, `skip:${planId}`);
+    } catch (err) {
+      this._toast((err as Error).message ?? String(err));
+    }
+  }
 
   private async _runNow(p: PlanView) {
     try {
@@ -1200,6 +1221,26 @@ export class MqttScheduleCard extends LitElement {
       display: inline-flex;
       align-items: center;
       gap: 5px;
+    }
+    .robot-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11px;
+      color: var(--secondary-text-color);
+      margin-top: 2px;
+      --mdc-icon-size: 13px;
+    }
+    .item .grow {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+    .item-name {
+      font-size: 13px;
+    }
+    .item .small {
+      margin-left: 4px;
     }
     .dayinfo {
       background: var(--mvh-fill);
