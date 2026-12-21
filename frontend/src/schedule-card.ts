@@ -93,6 +93,7 @@ export class MqttScheduleCard extends LitElement {
     _confirmDelete: { state: true },
     _busy: { state: true },
     _saveState: { state: true },
+    _resumeOpen: { state: true },
   };
 
   hass?: Hass;
@@ -192,6 +193,7 @@ export class MqttScheduleCard extends LitElement {
   }
 
   private _sentResume = "";
+  private _resumeOpen = false;
 
   private _tomorrow(): string {
     const t = parseDate(this._data!.today);
@@ -252,15 +254,41 @@ export class MqttScheduleCard extends LitElement {
     return list.map((r) => this._roomName(r.includes("/") ? r : `${plan.robot}/${r}`)).join(", ");
   }
 
-  private _rule(plan: Plan): string {
+  private _rule(plan: Plan, withPresence = true): string {
     const parts: string[] = [];
     const r = plan.repeat;
     if (r.type === "interval") parts.push(r.every === 1 ? "Every day" : `Every ${r.every} days`);
     else parts.push(r.days.length === 7 ? "Every day" : r.days.map((d) => WD[d]).join(", "));
     if (plan.mode.operation_mode) parts.push(modeLabel(plan.mode.operation_mode));
     parts.push(this._roomNames(plan));
-    if (plan.presence.only_when_away) parts.push("when nobody's home");
+    if (withPresence && plan.presence.only_when_away) parts.push("when nobody's home");
     return parts.filter(Boolean).join(" · ");
+  }
+
+  /** One short status for the compact plan row. */
+  private _shortNext(plan: PlanView): { text: string; warn: boolean } {
+    if (!plan.enabled) return { text: "Off", warn: false };
+    if (!this._data?.auto) return { text: "Paused", warn: true };
+    const run = plan.today;
+    const name = plan.next ? dayName(plan.next, this._data.today) : "";
+    const soon = /^(Today|Tomorrow)\b/.exec(name)?.[1];
+    const next = plan.next
+      ? `${soon ?? `Next ${name}`}${plan.skip_next ? " (skipped)" : ""}`
+      : "Nothing planned";
+    if (run?.state === "running") return { text: "Cleaning now", warn: false };
+    if (run?.state === "paused") return { text: "Today: paused", warn: true };
+    if (run?.state === "waiting") {
+      const someoneHome = plan.presence.only_when_away && this._peopleHome(plan).length > 0;
+      return someoneHome
+        ? { text: "Today: waiting", warn: true }
+        : { text: `Today ${plan.window.start}–${plan.window.end}`, warn: false };
+    }
+    if (run && ["done", "partial", "skipped", "missed", "moved", "error"].includes(run.state)) {
+      const label =
+        run.state === "done" ? "Done today" : run.state === "moved" ? "Moved" : `Today: ${STATUS[run.state]?.toLowerCase()}`;
+      return { text: `${label} · ${next}`, warn: ["partial", "missed", "error"].includes(run.state) };
+    }
+    return { text: next, warn: false };
   }
 
   private _nextText(plan: PlanView): string {
@@ -352,27 +380,38 @@ export class MqttScheduleCard extends LitElement {
 
   private _renderAuto() {
     const d = this._data!;
+    const status = d.auto
+      ? "On"
+      : d.auto_resume
+        ? `Off until ${dayName(d.auto_resume, d.today)}`
+        : "Off";
+    const showResume = !d.auto && this._resumeOpen;
     return html`
       <div class="auto ${d.auto ? "" : "off"}">
-        <div class="grow">
-          <div class="row-title">Auto cleaning</div>
-          <div class="row-sub">
-            ${d.auto
-              ? "On · plans run as scheduled"
-              : d.auto_resume
-                ? `Off · turns back on ${dayName(d.auto_resume, d.today)}`
-                : "Off · nothing starts on its own"}
-          </div>
+        <div class="grow auto-text">
+          <span class="row-title">Auto cleaning</span>
+          ${d.auto
+            ? html`<span class="row-sub">· ${status}</span>`
+            : html`<button
+                class="row-sub link"
+                aria-expanded=${showResume ? "true" : "false"}
+                @click=${() => (this._resumeOpen = !this._resumeOpen)}
+              >
+                · ${status}<ha-icon icon=${showResume ? "mdi:chevron-up" : "mdi:chevron-down"}></ha-icon>
+              </button>`}
         </div>
         <ha-switch
           aria-label="Auto cleaning"
           .checked=${d.auto}
-          @change=${(e: Event) => this._ws({ type: "auto", on: (e.target as HTMLInputElement).checked })}
+          @change=${(e: Event) => {
+            const on = (e.target as HTMLInputElement).checked;
+            this._resumeOpen = !on;
+            void this._ws({ type: "auto", on });
+          }}
         ></ha-switch>
       </div>
-      ${d.auto
-        ? nothing
-        : html`<div class="resume">
+      ${showResume
+        ? html`<div class="resume">
             <label for="resume">Turn back on automatically</label>
             <input
               id="resume"
@@ -383,9 +422,10 @@ export class MqttScheduleCard extends LitElement {
               @blur=${(e: Event) => this._setResume(e.target as HTMLInputElement)}
             />
             ${d.auto_resume
-              ? html`<button class="small" @click=${() => this._ws({ type: "auto", on: false, resume: null })}>Clear</button>`
+              ? html`<button class="small" @click=${() => this._ws({ type: "auto", on: false, resume: null })}>No date</button>`
               : nothing}
-          </div>`}
+          </div>`
+        : nothing}
     `;
   }
 
@@ -520,22 +560,29 @@ export class MqttScheduleCard extends LitElement {
       </button>`;
     return html`<div class="plans">
       ${plans.map((p) => {
+        const status = this._shortNext(p);
+        const robots = this._robotNames(p);
         return html`<div class="plan ${p.enabled && this._data!.auto ? "" : "dim"}">
-          <div class="plan-top">
-            <span class="dot solid big" style="background:${this._color(p.id)};border-color:${this._color(p.id)}"></span>
-            <button class="plan-main" @click=${() => this._edit(p)} aria-label="Edit ${p.name}">
-              <div class="plan-name">${p.name}</div>
-              <div class="plan-rule">${this._rule(p)}</div>
-              ${this._robotTag(p)}
-            </button>
+          <span class="dot solid plan-dot" style="background:${this._color(p.id)};border-color:${this._color(p.id)}"></span>
+          <button class="plan-main" @click=${() => this._edit(p)} aria-label="Edit ${p.name}">
+            <div class="plan-name">${p.name}</div>
+            <div class="plan-rule">
+              ${p.presence.only_when_away
+                ? html`<ha-icon icon="mdi:home-export-outline" title="Only when nobody's home"></ha-icon>`
+                : nothing}
+              <span>${this._rule(p, false)}</span>
+            </div>
+            <div class="plan-next">
+              <span class=${status.warn ? "warn" : ""}>${status.text}</span>
+              ${robots ? html`<span class="sep">·</span><span class="robots">${robots}</span>` : nothing}
+            </div>
+          </button>
+          <div class="plan-side">
             <ha-switch
               aria-label="${p.name} on"
               .checked=${p.enabled}
               @change=${(e: Event) => this._ws({ type: "enable", plan_id: p.id, enabled: (e.target as HTMLInputElement).checked })}
             ></ha-switch>
-          </div>
-          <div class="plan-bottom">
-            <span class="grow next">${this._nextText(p)}</span>
             <button
               class="small"
               ?disabled=${this._busy === p.id || p.today?.state === "running"}
@@ -552,6 +599,8 @@ export class MqttScheduleCard extends LitElement {
   // ------------------------------------------------------------ actions
 
   private _robotNames(plan: Plan): string {
+    const total = this._data?.robots?.length ?? 0;
+    if (total > 1 && this._robotsOf(plan).length >= total) return "All robots";
     const names = this._robotsOf(plan).map((r) => this._robot(r)?.name).filter(Boolean) as string[];
     return names.length < 2 ? names[0] ?? "" : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
   }
@@ -1144,22 +1193,47 @@ export class MqttScheduleCard extends LitElement {
       gap: 12px;
       background: var(--mvh-fill);
       border: 1px solid transparent;
-      border-radius: 12px;
-      padding: 10px 14px;
+      border-radius: 10px;
+      padding: 4px 12px;
+      min-height: 40px;
+      box-sizing: border-box;
       transition: background 0.2s, border-color 0.2s;
     }
     .auto.off {
       background: color-mix(in srgb, var(--mvh-warn) 12%, transparent);
       border-color: color-mix(in srgb, var(--mvh-warn) 60%, transparent);
     }
+    .auto-text {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      white-space: nowrap;
+    }
     .row-title {
-      font-size: 15px;
+      font-size: 14px;
       font-weight: 500;
     }
     .row-sub {
       font-size: 12px;
       color: var(--secondary-text-color);
-      margin-top: 2px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    button.row-sub.link {
+      border: 0;
+      background: none;
+      font: inherit;
+      font-size: 12px;
+      color: var(--secondary-text-color);
+      padding: 6px 0;
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      cursor: pointer;
+    }
+    button.row-sub.link ha-icon {
+      --mdc-icon-size: 16px;
     }
     .resume {
       display: flex;
@@ -1420,19 +1494,19 @@ export class MqttScheduleCard extends LitElement {
     .plan {
       background: var(--mvh-fill);
       border-radius: 12px;
-      padding: 8px 12px 10px;
+      padding: 8px 10px 8px 12px;
       display: flex;
-      flex-direction: column;
-      gap: 6px;
+      align-items: center;
+      gap: 12px;
       transition: opacity 0.2s;
     }
     .plan.dim {
       opacity: 0.6;
     }
-    .plan-top {
-      display: flex;
-      align-items: center;
-      gap: 10px;
+    .dot.plan-dot {
+      width: 12px;
+      height: 12px;
+      flex: none;
     }
     .plan-main {
       flex: 1;
@@ -1440,23 +1514,53 @@ export class MqttScheduleCard extends LitElement {
       border: 0;
       background: none;
       text-align: left;
-      padding: 4px 0;
+      padding: 2px 0;
+      color: inherit;
+      font: inherit;
+      cursor: pointer;
     }
     .plan-name {
       font-size: 14px;
       font-weight: 500;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
-    .plan-rule {
-      font-size: 12px;
-      color: var(--secondary-text-color);
-      margin-top: 2px;
-    }
-    .plan-bottom {
+    .plan-rule,
+    .plan-next {
       display: flex;
       align-items: center;
-      gap: 6px;
-      border-top: 1px solid var(--divider-color, var(--mvh-fill-2));
-      padding-top: 8px;
+      gap: 4px;
+      font-size: 12px;
+      white-space: nowrap;
+      overflow: hidden;
+      margin-top: 2px;
+    }
+    .plan-rule {
+      color: var(--secondary-text-color);
+    }
+    .plan-rule span,
+    .plan-next .robots {
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .plan-rule ha-icon {
+      --mdc-icon-size: 14px;
+      flex: none;
+    }
+    .plan-next .warn {
+      color: var(--mvh-warn);
+    }
+    .plan-next .sep,
+    .plan-next .robots {
+      color: var(--secondary-text-color);
+    }
+    .plan-side {
+      flex: none;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 8px;
     }
     .next {
       font-size: 12px;
