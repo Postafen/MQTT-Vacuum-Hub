@@ -92,6 +92,7 @@ export class MqttScheduleCard extends LitElement {
     _dialog: { state: true },
     _confirmDelete: { state: true },
     _busy: { state: true },
+    _saveState: { state: true },
   };
 
   hass?: Hass;
@@ -105,6 +106,13 @@ export class MqttScheduleCard extends LitElement {
   private _dialog: "" | "edit" = "";
   private _confirmDelete = false;
   private _busy = "";
+  // auto-saving the plan being edited
+  private _saveState: "" | "saving" | "saved" | "error" = "";
+  private _saveTimer?: number;
+  private _saving = false;
+  private _saveAgain = false;
+  private _dirty = false;
+  private _createdHere = false; // the new plan was created by this editor (Discard deletes it)
   private _unsub?: Promise<() => void>;
 
   static getConfigElement() {
@@ -181,6 +189,25 @@ export class MqttScheduleCard extends LitElement {
     } finally {
       this._busy = "";
     }
+  }
+
+  private _sentResume = "";
+
+  private _tomorrow(): string {
+    const t = parseDate(this._data!.today);
+    t.setDate(t.getDate() + 1);
+    return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`;
+  }
+
+  /**
+   * Save the "turn back on" date. Only a day after today counts: on iPhone the date picker opens
+   * on today and reports it straight away, and today would turn auto cleaning back on at once.
+   */
+  private _setResume(input: HTMLInputElement) {
+    const value = input.value;
+    if (!value || value < this._tomorrow() || value === this._data?.auto_resume || value === this._sentResume) return;
+    this._sentResume = value;
+    void this._ws({ type: "auto", on: false, resume: value }).catch((err) => this._toast((err as Error).message ?? String(err)));
   }
 
   private _toast(message: string) {
@@ -315,7 +342,9 @@ export class MqttScheduleCard extends LitElement {
               )}
             </div>`
           : nothing}
-        ${this._renderCalendar()} ${this._renderPlans()}
+        ${this._renderCalendar()}
+        <hr class="divider" />
+        ${this._renderPlans()}
       </ha-card>
       ${this._renderDialog()}
     `;
@@ -348,10 +377,14 @@ export class MqttScheduleCard extends LitElement {
             <input
               id="resume"
               type="date"
-              min=${d.today}
+              min=${this._tomorrow()}
               .value=${d.auto_resume ?? ""}
-              @change=${(e: Event) => this._ws({ type: "auto", on: false, resume: (e.target as HTMLInputElement).value || null })}
+              @change=${(e: Event) => this._setResume(e.target as HTMLInputElement)}
+              @blur=${(e: Event) => this._setResume(e.target as HTMLInputElement)}
             />
+            ${d.auto_resume
+              ? html`<button class="small" @click=${() => this._ws({ type: "auto", on: false, resume: null })}>Clear</button>`
+              : nothing}
           </div>`}
     `;
   }
@@ -568,12 +601,16 @@ export class MqttScheduleCard extends LitElement {
   }
 
   private _open(which: "edit") {
+    this._saveState = "";
+    this._dirty = false;
+    this._createdHere = false;
     this._draftErr = undefined;
     this._confirmDelete = false;
     this._dialog = which;
   }
 
   private _close() {
+    if (this._dirty) void this._autosave(); // keep the last change
     const dlg = this.renderRoot.querySelector<HTMLDialogElement>("dialog");
     if (!dlg || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
       dlg?.close();
@@ -593,26 +630,61 @@ export class MqttScheduleCard extends LitElement {
     setTimeout(done, 400);
   }
 
-  private async _save() {
-    if (!this._draft) return;
+  /** Save the plan being edited a moment after the last change, so there's no Save button. */
+  private _queueSave() {
+    this._dirty = true;
+    window.clearTimeout(this._saveTimer);
+    this._saveTimer = window.setTimeout(() => void this._autosave(), 600);
+  }
+
+  private async _autosave() {
+    window.clearTimeout(this._saveTimer);
+    if (!this._draft || !this.hass || !this._dirty) return;
+    if (this._saving) {
+      this._saveAgain = true; // save again once this one is done, with the newest changes
+      return;
+    }
+    this._saving = true;
+    this._dirty = false;
+    this._saveState = "saving";
     const plan = clone(this._draft);
-    if (!plan.id) delete (plan as Partial<Plan>).id;
+    const isNew = !plan.id;
+    if (isNew) delete (plan as Partial<Plan>).id;
     if (!plan.name.trim()) plan.name = this._roomNames(plan);
     try {
-      await this._ws({ type: "save", plan }, "save");
-      this._close();
+      const saved = await this.hass.callWS<Plan>({ type: "mqtt_vacuum_hub/schedule/save", plan });
+      if (isNew && saved?.id && this._draft) {
+        // the new plan exists now: later changes update it instead of making another one
+        this._draft = { ...this._draft, id: saved.id };
+        this._createdHere = true;
+      }
+      this._draftErr = undefined;
+      this._saveState = "saved";
     } catch (err) {
       this._draftErr = (err as Error).message ?? String(err);
+      this._saveState = "error";
+      this._dirty = true; // try again with the next change
+    } finally {
+      this._saving = false;
+    }
+    if (this._saveAgain) {
+      this._saveAgain = false;
+      this._dirty = true;
+      await this._autosave();
     }
   }
 
   private async _delete() {
-    if (!this._draft?.id) return;
-    if (!this._confirmDelete) {
+    window.clearTimeout(this._saveTimer);
+    const discard = this._createdHere || !this._draft?.id;
+    if (!discard && !this._confirmDelete) {
       this._confirmDelete = true;
       return;
     }
-    await this._ws({ type: "delete", plan_id: this._draft.id });
+    this._dirty = false;
+    this._saveAgain = false;
+    while (this._saving) await new Promise((r) => setTimeout(r, 50));
+    if (this._draft?.id) await this._ws({ type: "delete", plan_id: this._draft.id });
     this._close();
   }
 
@@ -637,6 +709,7 @@ export class MqttScheduleCard extends LitElement {
     const p = clone(this._draft);
     mut(p);
     this._draft = p;
+    this._queueSave();
   }
 
   // ------------------------------------------------------------ dialogs
@@ -654,10 +727,22 @@ export class MqttScheduleCard extends LitElement {
     </dialog>`;
   }
 
-  private _dlgHeader(title: string) {
+  private _saveText(): string {
+    return {
+      "": "Changes are saved as you go",
+      saving: "Saving…",
+      saved: "Saved",
+      error: "Not saved yet",
+    }[this._saveState];
+  }
+
+  private _dlgHeader(title: string, sub?: string) {
     return html`<div class="dlg-header">
       <button class="close" aria-label="Close" @click=${() => this._close()}><ha-icon icon="mdi:close"></ha-icon></button>
-      <div class="dlg-title">${title}</div>
+      <div class="grow">
+        <div class="dlg-title">${title}</div>
+        ${sub ? html`<div class="dlg-sub ${this._saveState}" role="status">${sub}</div>` : nothing}
+      </div>
     </div>`;
   }
 
@@ -736,7 +821,7 @@ export class MqttScheduleCard extends LitElement {
       this._set((x) => (x.presence.people = next.length === persons.length ? [] : next.sort()));
     };
     return html`
-      ${this._dlgHeader(p.id ? "Edit plan" : "New plan")}
+      ${this._dlgHeader(p.id && !this._createdHere ? "Edit plan" : "New plan", this._saveText())}
 
       <label class="field">
         <span>Name</span>
@@ -938,12 +1023,13 @@ export class MqttScheduleCard extends LitElement {
 
       ${this._draftErr ? html`<div class="err">${this._draftErr}</div>` : nothing}
       <div class="actions">
-        ${p.id
+        ${p.id && !this._createdHere
           ? html`<button class="danger" @click=${() => this._delete()}>${this._confirmDelete ? "Tap again to delete" : "Delete"}</button>`
-          : nothing}
+          : this._createdHere
+            ? html`<button class="danger" @click=${() => this._delete()}>Discard</button>`
+            : nothing}
         <span class="grow"></span>
-        <button class="outline" @click=${() => this._close()}>Cancel</button>
-        <button class="primary" ?disabled=${this._busy === "save"} @click=${() => this._save()}>Save</button>
+        <button class="primary" @click=${() => this._close()}>Done</button>
       </div>
     `;
   }
@@ -1320,6 +1406,12 @@ export class MqttScheduleCard extends LitElement {
     .st.ok {
       color: var(--success-color, #43a047);
     }
+    hr.divider {
+      border: 0;
+      border-top: 1px solid var(--divider-color, color-mix(in srgb, var(--primary-text-color) 12%, transparent));
+      margin: 2px 0;
+      width: 100%;
+    }
     .plans {
       display: flex;
       flex-direction: column;
@@ -1463,6 +1555,18 @@ export class MqttScheduleCard extends LitElement {
       align-items: center;
       gap: 8px;
       margin-left: -8px;
+    }
+    .dlg-sub {
+      font-size: 12px;
+      color: var(--secondary-text-color);
+      margin-top: 2px;
+      transition: color 0.2s;
+    }
+    .dlg-sub.saved {
+      color: var(--success-color, #43a047);
+    }
+    .dlg-sub.error {
+      color: var(--error-color, #db4437);
     }
     .dlg-title {
       font-size: 20px;

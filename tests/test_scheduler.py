@@ -285,3 +285,15 @@ def test_plans_from_before_get_the_shared_list():
     assert _with_people(old, ["person.one"])["presence"]["people"] == ["person.one"]
     mine = {"robot": "r", "presence": {"only_when_away": True, "people": []}}
     assert _with_people(mine, ["person.one"])["presence"]["people"] == []
+
+
+
+async def test_turn_back_on_date_must_be_after_today(hass, setup, freezer, mqtt_mock):
+    scheduler, _, _ = setup
+    with pytest.raises(Exception, match="after today"):
+        await scheduler.async_set_auto(False, THURSDAY)  # today
+    await scheduler.async_set_auto(False)
+    assert scheduler.data["auto"] is False  # turning off without a date still works
+    await scheduler.async_set_auto(False, "2026-12-18")
+    await scheduler._async_tick()
+    assert scheduler.data["auto"] is False and scheduler.data["auto_resume"] == "2026-12-18"

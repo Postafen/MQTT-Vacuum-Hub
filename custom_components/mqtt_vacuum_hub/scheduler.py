@@ -349,6 +349,8 @@ class Scheduler:
         await self._async_tick()
 
     async def async_set_auto(self, on: bool, resume: str | None = None) -> None:
+        if not on and resume and (parse_day(resume) or dt_util.now().date()) <= dt_util.now().date():
+            raise CommandError("Pick a day after today to turn auto cleaning back on")
         self.data["auto"] = on
         self.data["auto_resume"] = None if on else (resume or None)
         if not on:
