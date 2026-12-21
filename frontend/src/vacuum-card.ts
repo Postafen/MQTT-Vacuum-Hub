@@ -133,6 +133,7 @@ export class MqttVacuumCard extends LitElement {
       if (this._view && w && h) this._view.fit(w, h);
     }
     if (changed.has("_map")) {
+      this._mapVersion++;
       if (changed.has("_config") || !this._samples.length) this._snap(this._robotTarget());
       else this._glideTo(this._robotTarget());
     }
@@ -146,12 +147,14 @@ export class MqttVacuumCard extends LitElement {
   // when the real robot stopped. The path is drawn up to where the robot is shown.
 
   private _pose: Pose | null = null; // what's drawn now
-  private _samples: { t: number; pose: Pose; n: number }[] = []; // positions as they arrived; n = path points then
+  private _samples: { t: number; pose: Pose; route: [number, number][] }[] = []; // positions as they arrived, with the way there
+  private _pathLen = 0; // length of the path at the last update
+  private _mapVersion = 0; // counts map updates, so the line behind is redrawn when the path changes
+  private _cutKey = ""; // what the line behind was last drawn for
   private _gaps: number[] = []; // recent time between updates, ms
   private _arrived = 0; // when the newest update arrived
   private _delay = 0; // how far in the past the robot is shown, ms (eased towards its goal)
   private _trail: Path2D | null = null; // path already behind the robot
-  private _trailN = -1; // how many path points _trail holds
   private _trailEnd: [number, number] | null = null; // last point of _trail, where the tail starts
   private _tail: [number, number][] = []; // newest stretch of path, up to the robot
   private _raf = 0;
@@ -171,50 +174,79 @@ export class MqttVacuumCard extends LitElement {
     return this._config?.animations === false || window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   }
 
+  /**
+   * Index of the path point nearest to (x, y), looking at the newest points first. Found by position,
+   * not by counting: Valetudo thins out older parts of the path, which shifts the points' indexes.
+   */
+  private _nearestOnPath(path: number[], x: number, y: number): number {
+    const n = path.length / 2;
+    let best = -1;
+    let bestD = Infinity;
+    for (let i = n - 1; i >= Math.max(0, n - 1500); i--) {
+      const d = Math.hypot(path[2 * i] - x, path[2 * i + 1] - y);
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    return bestD < 80 ? best : -1;
+  }
+
   /** Show the robot where it is now, with its whole path, and forget the history. */
   private _snap(target: Pose | null) {
     const path = this._pathPoints();
-    const n = path.length / 2;
     this._pose = target;
     this._arrived = performance.now();
-    this._samples = target ? [{ t: this._arrived, pose: target, n }] : [];
-    this._setTrail(path, n);
+    this._pathLen = path.length;
+    this._samples = target ? [{ t: this._arrived, pose: target, route: [] }] : [];
+    this._cutKey = "";
+    this._setTrail(path, path.length / 2 - 1, `snap:${this._mapVersion}`);
     this._tail = [];
   }
 
-  private _setTrail(path: number[], n: number) {
-    if (n === this._trailN && this._trail) return;
-    this._trailN = n;
-    this._trail = this._view && n >= 2 ? this._view.trailPath(path, n - 1) : null;
-    this._trailEnd = n >= 1 ? [path[2 * (n - 1)], path[2 * (n - 1) + 1]] : null;
+  /** The path drawn behind the robot: everything up to point `upto` of the current path. */
+  private _setTrail(path: number[], upto: number, key: string) {
+    if (key === this._cutKey && this._trail) return;
+    this._cutKey = key;
+    this._trail = this._view && upto >= 1 ? this._view.trailPath(path, upto) : null;
+    this._trailEnd = upto >= 0 ? [path[2 * upto], path[2 * upto + 1]] : null;
   }
 
   private _glideTo(target: Pose | null) {
     const now = performance.now();
     const path = this._pathPoints();
-    const n = path.length / 2;
     const last = this._samples[this._samples.length - 1];
+    const shrunk = path.length < this._pathLen * 0.5; // a new run started, the path was cleared
+    this._pathLen = path.length;
     if (
       !target ||
       !last ||
       !this._view ||
       this._noGlide() ||
-      n < last.n || // a new run started, the path was reset
+      shrunk ||
       Math.hypot(target.x - last.pose.x, target.y - last.pose.y) > 300 || // relocalised or carried: jump
       now - this._arrived > 30000 // first update in a long while
     ) {
       this._snap(target);
       return;
     }
-    if (target.x === last.pose.x && target.y === last.pose.y && target.angle === last.pose.angle && n === last.n) return;
+    if (target.x === last.pose.x && target.y === last.pose.y && target.angle === last.pose.angle) {
+      this._cutKey = ""; // same spot, but the path may have changed: redraw it
+      return;
+    }
+    // the way it drove since the last position: the path points after the one nearest to it
+    const k = this._nearestOnPath(path, last.pose.x, last.pose.y);
+    const route: [number, number][] = [];
+    if (k >= 0) for (let j = k + 1; j < path.length / 2; j++) route.push([path[2 * j], path[2 * j + 1]]);
+    route.push([target.x, target.y]);
     this._gaps = [...this._gaps.slice(-5), now - this._arrived];
     this._arrived = now;
     // Even out the timing: updates arrive a little unevenly, which would make the robot rush and
     // crawl. Space them by the usual gap instead, staying close to when they really arrived.
     const avg = this._gaps.reduce((x, y) => x + y, 0) / this._gaps.length;
     const t = Math.max(now - avg * 0.5, Math.min(now + avg * 0.5, last.t + avg));
-    this._samples = [...this._samples.slice(-8), { t, pose: target, n }];
-    if (this._trailN > n) this._trailN = -1;
+    this._samples = [...this._samples.slice(-8), { t, pose: target, route }];
+    this._cutKey = "";
     if (!this._raf) {
       this._lastFrame = 0;
       this._raf = requestAnimationFrame(this._frame);
@@ -231,7 +263,7 @@ export class MqttVacuumCard extends LitElement {
     this._delay = this._delay ? this._delay + Math.max(-0.3 * dt, Math.min(0.3 * dt, goal - this._delay)) : goal;
     const rt = now - this._delay;
     const ss = this._samples;
-    let i = ss.findIndex((x) => x.t > rt);
+    const i = ss.findIndex((x) => x.t > rt);
     const path = this._pathPoints();
     let pose: Pose;
     let heading: number | null = null;
@@ -239,15 +271,14 @@ export class MqttVacuumCard extends LitElement {
       // caught up with the newest position (i = -1), or still before the first one (i = 0)
       const s0 = i === 0 ? ss[0] : ss[ss.length - 1];
       pose = { ...s0.pose };
-      this._setTrail(path, s0.n);
+      const upto = i === 0 ? this._nearestOnPath(path, s0.pose.x, s0.pose.y) : path.length / 2 - 1;
+      this._setTrail(path, upto, `${this._mapVersion}:${i}:${s0.t}`);
       this._tail = [];
     } else {
       const a = ss[i - 1];
       const b = ss[i];
-      // the route the robot took between the two: through the path points that came with b
-      const pts: [number, number][] = [[a.pose.x, a.pose.y]];
-      for (let j = a.n; j < Math.min(b.n, path.length / 2); j++) pts.push([path[2 * j], path[2 * j + 1]]);
-      pts.push([b.pose.x, b.pose.y]);
+      // the route between the two positions, as it was when b arrived
+      const pts: [number, number][] = [[a.pose.x, a.pose.y], ...b.route];
       const cum = [0];
       for (let j = 1; j < pts.length; j++) cum.push(cum[j - 1] + Math.hypot(pts[j][0] - pts[j - 1][0], pts[j][1] - pts[j - 1][1]));
       const d = cum[cum.length - 1] * Math.max(0, Math.min(1, (rt - a.t) / (b.t - a.t)));
@@ -260,7 +291,8 @@ export class MqttVacuumCard extends LitElement {
       const y = p0[1] + (p1[1] - p0[1]) * f;
       if (Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) > 2) heading = (Math.atan2(p1[1] - p0[1], p1[0] - p0[0]) * 180) / Math.PI + 90;
       pose = { x, y, angle: b.pose.angle };
-      this._setTrail(path, a.n);
+      // the line behind: the current path up to where this stretch starts, found by position
+      this._setTrail(path, this._nearestOnPath(path, a.pose.x, a.pose.y), `${this._mapVersion}:${i}:${a.t}`);
       this._tail = [...pts.slice(0, j), [x, y]];
     }
     // face the way it's moving, turning smoothly; when standing, the reported heading

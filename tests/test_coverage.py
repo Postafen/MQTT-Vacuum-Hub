@@ -46,8 +46,28 @@ def test_grows_with_the_path_and_resets_on_a_new_run():
     first = c.rooms(layers())["16"]
     c.update(path, 5)  # same run, longer path: only the new part is traced
     assert c.rooms(layers())["16"] > first
-    c.update([60, 70, 165, 70], 5)  # a shorter path: a new run
+    c.start_run(path)  # a new run starts; the map still shows the last run's path
+    c.update(path, 5)
+    assert c.rooms(layers()) == {}
+    c.update([60, 70, 165, 70], 5)  # the new run's path replaces it
     assert c.rooms(layers())["16"] < first + 0.01
+
+
+def test_thinned_out_path_is_still_traced_fully():
+    """Valetudo thins out older parts of the path as it grows, which shifts the points' indexes."""
+    lanes = []
+    for i in range(6):  # the Kitchen lanes with a point every 5 cm
+        xs = range(60, 166, 5) if i % 2 == 0 else range(165, 59, -5)
+        lanes += [v for x in xs for v in (x, 70 + 25 * i)]
+    half = len(lanes) // 2 // 2 * 2
+    thinned = lanes[:half]
+    thinned = [v for k in range(0, len(thinned), 4) for v in thinned[k : k + 2]]  # every other old point
+    c = Coverage()
+    c.update(lanes[:half], 5)
+    c.update(thinned + lanes[half:], 5)  # older half thinned, new half added
+    full = Coverage()
+    full.update(lanes, 5)
+    assert c.rooms(layers())["16"] >= full.rooms(layers())["16"] - 0.01
 
 
 def test_jumps_are_not_filled_in():

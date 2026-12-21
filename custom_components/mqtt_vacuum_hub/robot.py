@@ -63,7 +63,7 @@ class Robot:
         self._coverage: dict[str, float] = {}
         self._has_path = False  # has this robot ever sent its path? if not, go by time in rooms
         self._last_status: str | None = None
-        self._cleaned_store: Store[dict[str, Any]] = Store(hass, 1, f"{DOMAIN}.cleaned_{entry.entry_id}")
+        self._cleaned_store: Store[dict[str, Any]] = Store(hass, 1, f"{DOMAIN}.cleaned_rooms_{entry.entry_id}")  # new name: earlier records could hold wrong rooms
 
     @property
     def entry_id(self) -> str:
