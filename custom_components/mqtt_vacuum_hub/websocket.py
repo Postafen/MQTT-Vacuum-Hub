@@ -66,7 +66,7 @@ def ws_subscribe(
     @callback
     def on_change(changed: set[str]) -> None:
         r = current["robot"]
-        payload: dict[str, Any] = {"state": r.state.summary()}
+        payload: dict[str, Any] = {"state": r.summary()}
         if CHANGED_MAP in changed:
             payload["map"] = r.state.map
         if CHANGED_SEGMENTS in changed:
@@ -76,7 +76,7 @@ def ws_subscribe(
     def attach(r) -> None:
         current["robot"] = r
         current["unsub"] = r.add_listener(on_change)
-        send({"info": r.info(), "state": r.state.summary(), "map": r.state.map})
+        send({"info": r.info(), "state": r.summary(), "map": r.state.map})
 
     @callback
     def on_robots_changed() -> None:

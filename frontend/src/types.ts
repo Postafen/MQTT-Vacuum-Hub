@@ -40,6 +40,8 @@ export interface RobotSummary {
   battery_status: string | null;
   dock_status: string | null;
   dock_components?: Record<string, string>; // ok, missing, empty, full or unknown
+  cleaned_today?: Record<string, "vacuum" | "mop">; // rooms cleaned today, noted by the integration
+  cleaned_date?: string;
   presets: Record<string, Preset>;
   toggles: Record<string, boolean>;
   carpet_sensor_mode: Preset | null;

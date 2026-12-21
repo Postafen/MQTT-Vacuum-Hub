@@ -110,6 +110,8 @@ export class MqttVacuumCard extends LitElement {
     super.disconnectedCallback();
     if (this._raf) cancelAnimationFrame(this._raf);
     this._raf = 0;
+    if (this._fxRaf) cancelAnimationFrame(this._fxRaf);
+    this._fxRaf = 0;
     this._stickEnd();
     this._unsubscribe();
     this._resize?.disconnect();
@@ -272,6 +274,76 @@ export class MqttVacuumCard extends LitElement {
     if (moving) this._raf = requestAnimationFrame(this._frame);
   };
 
+  // ---- room effects -----------------------------------------------------------------------
+
+  private _fxRaf = 0;
+  private _fxLast = 0;
+  private _fxKey = "";
+
+  /** Which rooms glow (being or about to be cleaned), sparkle (cleaned today) and bubble (mopped today). */
+  private _effects(): { glow: string[]; sparkle: string[]; bubble: string[] } {
+    const none = { glow: [], sparkle: [], bubble: [] };
+    const s = this._state;
+    if (!s || !this._map || this._config?.animations === false) return none;
+    const busy = ["cleaning", "paused", "returning", "moving"].includes(s.status ?? "");
+    let glow: string[] = [];
+    if (busy) {
+      glow = this._map.layers.filter((l) => l.type === "segment" && l.active && l.segmentId != null).map((l) => String(l.segmentId));
+      if (!glow.length && s.status === "cleaning" && this._view) {
+        // cleaning the whole home: glow the room it's in
+        const pose = this._pose ?? this._robotTarget();
+        if (pose) {
+          const [x, y] = this._view.cmToScreen(pose.x, pose.y);
+          const here = this._view.segmentAt(x, y);
+          if (here) glow = [here];
+        }
+      }
+    }
+    const d = new Date();
+    const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const cleaned = s.cleaned_date === today ? s.cleaned_today ?? {} : {};
+    const rooms = new Set(Object.keys(s.segments ?? {}));
+    const sparkle = Object.keys(cleaned).filter((id) => rooms.has(id) && !glow.includes(id));
+    const bubble = sparkle.filter((id) => cleaned[id] === "mop");
+    return { glow, sparkle, bubble };
+  }
+
+  private _startEffects() {
+    const fx = this._effects();
+    const key = JSON.stringify(fx) + this._layout;
+    const any = fx.glow.length || fx.sparkle.length;
+    if (!any) {
+      if (this._fxRaf) cancelAnimationFrame(this._fxRaf);
+      this._fxRaf = 0;
+      if (this._fxKey) this._paintEffects(fx, 0); // clear once
+      this._fxKey = "";
+      return;
+    }
+    this._fxKey = key;
+    if (!this._fxRaf) this._fxRaf = requestAnimationFrame(this._fxFrame);
+  }
+
+  private _fxFrame = (now: number) => {
+    this._fxRaf = 0;
+    const fx = this._effects();
+    if (!fx.glow.length && !fx.sparkle.length) return this._startEffects();
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (now - this._fxLast >= 33 || still) {
+      // about 30 frames a second is plenty for something this slow
+      this._fxLast = now;
+      this._paintEffects(fx, now, still);
+    }
+    if (!still) this._fxRaf = requestAnimationFrame(this._fxFrame);
+  };
+
+  private _paintEffects(fx: { glow: string[]; sparkle: string[]; bubble: string[] }, t: number, still = false) {
+    const canvas = this.renderRoot.querySelector<HTMLCanvasElement>("canvas.fx-layer");
+    const wrap = this.renderRoot.querySelector<HTMLElement>(".map-wrap");
+    if (!canvas || !wrap || !this._view) return;
+    if (!wrap.clientWidth || !wrap.clientHeight) return;
+    this._view.drawEffects(canvas, wrap.clientWidth, wrap.clientHeight, this._colors(), fx, t, still);
+  }
+
   /** Draw the robot layer and move the robot's status badge along with it. */
   private _paintRobot(tail: [number, number][] = this._tail) {
     this._tail = tail;
@@ -297,6 +369,7 @@ export class MqttVacuumCard extends LitElement {
   protected updated(changed: PropertyValues) {
     if (changed.has("hass")) this._subscribe();
     this._drawMap();
+    this._startEffects();
     if (changed.has("_moreOpen")) {
       const dlg = this.renderRoot.querySelector<HTMLDialogElement>("dialog.more");
       if (dlg && this._moreOpen && !dlg.open) {
@@ -784,6 +857,7 @@ export class MqttVacuumCard extends LitElement {
               @pointerup=${this._onUp}
               @pointercancel=${() => ((this._pointer = null), (this._draft = null))}
             ></canvas>
+            <canvas class="fx-layer" aria-hidden="true"></canvas>
             <canvas class="robot-layer" aria-hidden="true"></canvas>`
           : html`<div class="msg">Waiting for the map…</div>`}
         ${camView ? nothing : this._renderRoomIcons()} ${camView ? nothing : this._renderBadges()}
@@ -1606,6 +1680,7 @@ export class MqttVacuumCard extends LitElement {
       overflow: hidden;
       background: var(--mvh-fill);
     }
+    canvas.fx-layer,
     canvas.robot-layer {
       position: absolute;
       inset: 0;

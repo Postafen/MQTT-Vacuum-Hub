@@ -530,6 +530,187 @@ export class MapView {
     return [Math.round(px * this.pixelSize), Math.round(py * this.pixelSize)];
   }
 
+  // ---- room effects: glow while cleaning, sparkles when cleaned today, bubbles when mopped ----
+
+  private _outlines = new Map<string, Path2D>();
+  private _cells = new Map<string, number[]>();
+
+  /** The border of a room as one path in map pixels, worked out once per map. */
+  private outline(id: string): Path2D | null {
+    const cached = this._outlines.get(id);
+    if (cached) return cached;
+    const layer = this.map.layers.find((l) => l.type === "segment" && String(l.segmentId) === id);
+    if (!layer) return null;
+    const p = layer.pixels;
+    const filled = new Set<number>();
+    const key = (x: number, y: number) => y * 100000 + x;
+    for (let i = 0; i + 2 < p.length; i += 3) for (let x = p[i]; x < p[i] + p[i + 2]; x++) filled.add(key(x, p[i + 1]));
+    const path = new Path2D();
+    for (let i = 0; i + 2 < p.length; i += 3) {
+      const [x0, y, n] = [p[i], p[i + 1], p[i + 2]];
+      if (!filled.has(key(x0 - 1, y))) (path.moveTo(x0, y), path.lineTo(x0, y + 1));
+      if (!filled.has(key(x0 + n, y))) (path.moveTo(x0 + n, y), path.lineTo(x0 + n, y + 1));
+      // top and bottom edges, joined into runs
+      for (const [dy, ey] of [[-1, y], [1, y + 1]] as const) {
+        let start = -1;
+        for (let x = x0; x <= x0 + n; x++) {
+          const open = x < x0 + n && !filled.has(key(x, y + dy));
+          if (open && start < 0) start = x;
+          if (!open && start >= 0) {
+            path.moveTo(start, ey);
+            path.lineTo(x, ey);
+            start = -1;
+          }
+        }
+      }
+    }
+    this._outlines.set(id, path);
+    return path;
+  }
+
+  /** Spots inside a room (map pixels), for sparkles and bubbles. */
+  private cells(id: string): number[] {
+    const cached = this._cells.get(id);
+    if (cached) return cached;
+    const layer = this.map.layers.find((l) => l.type === "segment" && String(l.segmentId) === id);
+    const out: number[] = [];
+    if (layer) {
+      const p = layer.pixels;
+      // every 3rd row, every 3rd pixel, away from the walls
+      for (let i = 0; i + 2 < p.length; i += 3) {
+        if (p[i + 1] % 3) continue;
+        for (let x = p[i] + 2; x < p[i] + p[i + 2] - 2; x += 3) out.push(x, p[i + 1]);
+      }
+    }
+    this._cells.set(id, out);
+    return out;
+  }
+
+  /**
+   * Very subtle room effects on their own canvas: a slow glowing pulse on the border of rooms being
+   * cleaned, a few faint sparkles in rooms cleaned today, and drifting bubbles where it mopped.
+   * `t` is in milliseconds; with `still` everything is drawn without motion.
+   */
+  drawEffects(
+    canvas: HTMLCanvasElement,
+    cssWidth: number,
+    cssHeight: number,
+    c: MapColors,
+    fx: { glow: string[]; sparkle: string[]; bubble: string[] },
+    t: number,
+    still = false,
+  ) {
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.round(cssWidth * dpr);
+    const h = Math.round(cssHeight * dpr);
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    this.fit(cssWidth, cssHeight);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cssWidth, cssHeight);
+    const s = 1 / this.scale;
+
+    // glow: soft wide line plus a thin one, breathing slowly
+    if (fx.glow.length) {
+      const pulse = still ? 0.6 : 0.5 + 0.5 * Math.sin((t / 2600) * Math.PI * 2);
+      ctx.save();
+      const [ma, mb, me, mc, md, mf] = this.m;
+      const k = this.scale;
+      ctx.transform(k * ma, k * mc, k * mb, k * md, this.offX + k * me, this.offY + k * mf);
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      for (const id of fx.glow) {
+        const path = this.outline(id);
+        if (!path) continue;
+        ctx.strokeStyle = withAlpha(c.primary, 0.08 + 0.14 * pulse);
+        ctx.lineWidth = 7 * s;
+        ctx.stroke(path);
+        ctx.strokeStyle = withAlpha(c.primary, 0.3 + 0.35 * pulse);
+        ctx.lineWidth = 1.6 * s;
+        ctx.stroke(path);
+      }
+      ctx.restore();
+    }
+    if (still) return;
+    // white on dark maps; the theme colour on light ones, where white would vanish
+    const ink = (a: number) => (!isLight(c.text) ? withAlpha(c.primary, a) : `rgba(255,255,255,${a.toFixed(3)})`);
+
+    // a stable random number for each room, star and round
+    const rnd = (a: string, b: number, c2: number) => {
+      let x = 2166136261;
+      for (const ch of `${a}:${b}:${c2}`) x = Math.imul(x ^ ch.charCodeAt(0), 16777619);
+      return ((x >>> 0) % 10000) / 10000;
+    };
+    const spot = (id: string, i: number, round: number): [number, number] | null => {
+      const cells = this.cells(id);
+      if (!cells.length) return null;
+      const j = Math.floor(rnd(id, i, round) * (cells.length / 2)) * 2;
+      return this.toScreen(cells[j] + 0.5, cells[j + 1] + 0.5);
+    };
+    const count = (id: string, per: number, max: number) => {
+      const area = this.map.layers.find((l) => String(l.segmentId) === id)?.area ?? 0; // cm²
+      return Math.max(1, Math.min(max, Math.round(area / 10000 / per)));
+    };
+
+    // sparkles: tiny four-point stars that twinkle now and then
+    for (const id of fx.sparkle) {
+      const n = count(id, 4, 4);
+      for (let i = 0; i < n; i++) {
+        const period = 3600 + rnd(id, i, -1) * 2400;
+        const phase = t / period + rnd(id, i, -2);
+        const round = Math.floor(phase);
+        const f = phase - round;
+        const b = f < 0.25 ? Math.sin((f / 0.25) * Math.PI) : 0; // short twinkle, then a rest
+        if (b <= 0.01) continue;
+        const p = spot(id, i, round);
+        if (!p) continue;
+        const r = 4.2 * b;
+        ctx.save();
+        ctx.translate(p[0], p[1]);
+        ctx.rotate(rnd(id, i, round + 7) * 0.8);
+        ctx.fillStyle = ink(0.75 * b);
+        ctx.beginPath();
+        ctx.moveTo(0, -r);
+        ctx.quadraticCurveTo(0, 0, r, 0);
+        ctx.quadraticCurveTo(0, 0, 0, r);
+        ctx.quadraticCurveTo(0, 0, -r, 0);
+        ctx.quadraticCurveTo(0, 0, 0, -r);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    // bubbles: small rings drifting up and fading where it mopped
+    for (const id of fx.bubble) {
+      const n = count(id, 5, 3);
+      for (let i = 0; i < n; i++) {
+        const period = 5200 + rnd(id, i, -3) * 2600;
+        const phase = t / period + rnd(id, i, -4);
+        const round = Math.floor(phase);
+        const f = phase - round;
+        if (f > 0.6) continue; // resting between bubbles
+        const g = f / 0.6;
+        const p = spot(id, i + 50, round);
+        if (!p) continue;
+        const a = Math.sin(g * Math.PI) * 0.45;
+        const r = 1.8 + 1.6 * rnd(id, i, round + 3);
+        const x = p[0] + Math.sin(g * Math.PI * 2) * 1.5;
+        const y = p[1] - g * 10;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fillStyle = ink(a * 0.25);
+        ctx.fill();
+        ctx.lineWidth = 0.9;
+        ctx.strokeStyle = ink(a);
+        ctx.stroke();
+      }
+    }
+  }
+
   segmentAt(sx: number, sy: number): string | null {
     const [px, py] = this.toPixel(sx, sy);
     const y = Math.floor(py);
@@ -545,6 +726,20 @@ export class MapView {
     }
     return null;
   }
+}
+
+/** Is a colour light (for picking what shows up on it)? Unknown formats count as dark. */
+export function isLight(color: string): boolean {
+  let r = 0, g = 0, b = 0;
+  const hex = color.trim().match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+  const rgb = color.match(/rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)/i);
+  if (hex) {
+    const h = hex[1].length === 3 ? hex[1].replace(/./g, "$&$&") : hex[1];
+    [r, g, b] = [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16));
+  } else if (rgb) {
+    [r, g, b] = [rgb[1], rgb[2], rgb[3]].map(Number);
+  } else return false;
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 150;
 }
 
 export function withAlpha(color: string, alpha: number): string {

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -15,7 +16,10 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
 
+from .cleaned import CleanedToday, is_mopping
 from .const import CONF_AREAS, CONF_HOST, CONF_IDENTIFIER, CONF_KNOWN_SEGMENTS, CONF_PREFIX, DOMAIN
 from .valetudo import (
     CHANGED_MAP,
@@ -26,6 +30,7 @@ from .valetudo import (
     build_command,
     consumable_lifetimes,
     manual_request,
+    robot_segment,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -49,6 +54,8 @@ class Robot:
         self._listeners: list[Listener] = []
         self._unsub: Callable[[], None] | None = None
         self.rest_capabilities: list[str] = []
+        self.cleaned = CleanedToday()
+        self._cleaned_store: Store[dict[str, Any]] = Store(hass, 1, f"{DOMAIN}.cleaned_{entry.entry_id}")
 
     @property
     def entry_id(self) -> str:
@@ -67,7 +74,27 @@ class Robot:
         """segment_id -> area_id, as linked during setup."""
         return dict(self.entry.options.get(CONF_AREAS, {}))
 
+    def summary(self) -> dict[str, Any]:
+        """What the vacuum card gets: Valetudo's state plus the rooms cleaned today."""
+        today = dt_util.now().date().isoformat()
+        return {**self.state.summary(), "cleaned_today": self.cleaned.rooms_on(today), "cleaned_date": today}
+
+    @callback
+    def _track_cleaned(self) -> bool:
+        summary = self.state.summary()
+        changed = self.cleaned.update(
+            today=dt_util.now().date().isoformat(),
+            now=time.monotonic(),
+            cleaning=summary["status"] == "cleaning",
+            room=robot_segment(self.state.map),
+            mopping=is_mopping(summary),
+        )
+        if changed:
+            self._cleaned_store.async_delay_save(self.cleaned.as_dict, 10)
+        return changed
+
     async def async_start(self) -> None:
+        self.cleaned = CleanedToday(await self._cleaned_store.async_load())
         self._unsub = await mqtt.async_subscribe(
             self.hass, f"{self.base_topic}/#", self._on_message, qos=0, encoding=None
         )
@@ -118,6 +145,8 @@ class Robot:
             _LOGGER.warning("Map from %s could not be read: %s", self.name, self.state.map_error)
         if CHANGED_SEGMENTS in changed:
             self._check_rooms()
+        if (CHANGED_MAP in changed or CHANGED_STATE in changed) and self._track_cleaned():
+            changed = changed | {CHANGED_STATE}
         if changed:
             for listener in list(self._listeners):
                 listener(changed)

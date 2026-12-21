@@ -7,7 +7,7 @@ const LABELS: Record<string, string> = {
   rotate: "Rotate map",
   mirror_x: "Mirror left–right",
   mirror_y: "Mirror up–down",
-  animations: "Animate the robot and dock status",
+  animations: "Animations: status badges, gliding robot, room glow, sparkles and bubbles",
   room_icons: "Show rooms as their Home Assistant area icon instead of their name",
   camera_entity: "Camera (optional, adds a camera view with a joystick)",
 };

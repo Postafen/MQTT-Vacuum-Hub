@@ -1,0 +1,58 @@
+"""Which rooms the robot cleaned today, and whether it mopped them.
+
+Valetudo doesn't keep this, so we note it ourselves: a room counts as cleaned
+once the robot has spent a while in it while cleaning. Pure, no Home Assistant.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+DWELL_SECONDS = 45  # time in a room, while cleaning, before it counts as cleaned
+MOP_MODES = ("mop", "vacuum_and_mop", "vacuum_then_mop")
+
+
+def is_mopping(summary: dict[str, Any]) -> bool:
+    """Does the robot mop as it cleans right now?"""
+    op = (summary.get("presets") or {}).get("OperationModeControlCapability")
+    if op is not None:
+        return op.get("value") in MOP_MODES
+    # robots without an operation mode: mopping if the mop is on and water is flowing
+    water = ((summary.get("presets") or {}).get("WaterUsageControlCapability") or {}).get("value")
+    return bool((summary.get("attachments") or {}).get("mop")) and water not in (None, "off", "min_off")
+
+
+class CleanedToday:
+    """Rooms cleaned on one day: {segment id: "vacuum" or "mop"}."""
+
+    def __init__(self, stored: dict[str, Any] | None = None) -> None:
+        stored = stored or {}
+        self.date: str | None = stored.get("date")
+        self.rooms: dict[str, str] = dict(stored.get("rooms") or {})
+        self._room: str | None = None
+        self._since: float | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"date": self.date, "rooms": self.rooms}
+
+    def rooms_on(self, today: str) -> dict[str, str]:
+        return dict(self.rooms) if self.date == today else {}
+
+    def update(self, *, today: str, now: float, cleaning: bool, room: str | None, mopping: bool) -> bool:
+        """Feed the robot's current state. Returns True when the list changed."""
+        changed = False
+        if self.date != today:
+            changed = bool(self.rooms)
+            self.date, self.rooms = today, {}
+        if not cleaning or room is None:
+            self._room = self._since = None
+            return changed
+        if room != self._room:
+            self._room, self._since = room, now
+            return changed
+        if self._since is not None and now - self._since >= DWELL_SECONDS:
+            want = "mop" if mopping or self.rooms.get(room) == "mop" else "vacuum"
+            if self.rooms.get(room) != want:
+                self.rooms[room] = want
+                changed = True
+        return changed

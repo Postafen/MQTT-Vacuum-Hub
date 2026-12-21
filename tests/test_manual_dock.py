@@ -65,3 +65,20 @@ async def test_dock_gives_up_with_a_clear_error(hass, robot, mqtt_mock):
         await robot.async_manual_dock()
     sent = [c.args[1] for c in mqtt_mock.async_publish.call_args_list if c.args[0] == HOME_TOPIC]
     assert sent == ["HOME"] * 3
+
+
+async def test_rooms_cleaned_today_reach_the_card(hass, robot, mqtt_mock):
+    from .conftest import map_payload
+
+    clock = {"t": 1000.0}
+    with patch.object(robot_module.time, "monotonic", lambda: clock["t"]):
+        async_fire_mqtt_message(hass, f"{BASE}/MapData/map-data", map_payload())  # robot in the Kitchen
+        async_fire_mqtt_message(hass, f"{BASE}/OperationModeControlCapability/preset", "vacuum_and_mop")
+        status(hass, "cleaning")
+        await hass.async_block_till_done()
+        clock["t"] += 60
+        async_fire_mqtt_message(hass, f"{BASE}/MapData/map-data", map_payload())
+        await hass.async_block_till_done()
+    summary = robot.summary()
+    assert summary["cleaned_today"] == {"16": "mop"}
+    assert summary["cleaned_date"]
