@@ -137,6 +137,8 @@ def test_new_plan_is_complete():
     # the card edits this directly, so every list it uses must be there
     p = new_plan("r1")
     assert p["repeat"]["days"] == []
+    # new plans skip rooms other plans clean, and only run when nobody is home
+    assert p["skip_overlap"] is True and p["presence"]["only_when_away"] is True
     assert p == {**normalize_plan(p), "id": p["id"]}
 
 

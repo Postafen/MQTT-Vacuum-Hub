@@ -28,6 +28,11 @@ const ON_RETURN: [string, string, string][] = [
   ["ignore", "Keep cleaning", "People at home only matter for starting."],
 ];
 
+// how the modes are listed: simplest first, the two-pass one last
+const MODE_ORDER = ["vacuum", "mop", "vacuum_and_mop", "vacuum_then_mop"];
+const byModeOrder = (a: string, b: string) =>
+  (MODE_ORDER.indexOf(a) + 1 || 99) - (MODE_ORDER.indexOf(b) + 1 || 99);
+
 const NOTIFY: [keyof Plan["notify"], string, string][] = [
   ["reminder", "Reminder on cleaning days", "So floors can be cleared before it starts"],
   ["start", "Cleaning started", "When the robot leaves the dock"],
@@ -775,7 +780,7 @@ export class MqttScheduleCard extends LitElement {
         <h2>How</h2>
         ${robot?.modes.length
           ? this._seg(
-              robot.modes.map((m) => [m, presetLabel(m)] as [string, string]),
+              [...robot.modes].sort(byModeOrder).map((m) => [m, presetLabel(m)] as [string, string]),
               p.mode.operation_mode,
               (v) => this._set((x) => (x.mode.operation_mode = v)),
             )

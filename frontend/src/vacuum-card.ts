@@ -130,17 +130,30 @@ export class MqttVacuumCard extends LitElement {
       const [w, h] = (this._layout || "").split("x").map(Number);
       if (this._view && w && h) this._view.fit(w, h);
     }
-    if (changed.has("_map")) this._glideTo(this._robotTarget());
+    if (changed.has("_map")) {
+      if (changed.has("_config") || !this._samples.length) this._snap(this._robotTarget());
+      else this._glideTo(this._robotTarget());
+    }
   }
 
   // ---- robot gliding between map updates -------------------------------------------------
-  // Valetudo sends a new position every few seconds. Instead of jumping, the robot glides from
-  // where it's shown to the new spot over about one update interval, so it runs one update behind.
+  // Valetudo sends a new position every few seconds. The card keeps the last few positions with the
+  // time each arrived, and shows the robot a little in the past: a bit more than the longest recent
+  // gap between updates. So there is always a next position to move towards, the robot moves at the
+  // speed it really had between two updates, following the path points in between, and only stops
+  // when the real robot stopped. The path is drawn up to where the robot is shown.
 
   private _pose: Pose | null = null; // what's drawn now
-  private _glide: { from: Pose; to: Pose; t0: number; dur: number } | null = null;
-  private _lastMapAt = 0;
+  private _samples: { t: number; pose: Pose; n: number }[] = []; // positions as they arrived; n = path points then
+  private _gaps: number[] = []; // recent time between updates, ms
+  private _arrived = 0; // when the newest update arrived
+  private _delay = 0; // how far in the past the robot is shown, ms (eased towards its goal)
+  private _trail: Path2D | null = null; // path already behind the robot
+  private _trailN = -1; // how many path points _trail holds
+  private _trailEnd: [number, number] | null = null; // last point of _trail, where the tail starts
+  private _tail: [number, number][] = []; // newest stretch of path, up to the robot
   private _raf = 0;
+  private _lastFrame = 0;
 
   private _robotTarget(): Pose | null {
     const e = this._map?.entities.find((x) => x.type === "robot_position");
@@ -148,44 +161,120 @@ export class MqttVacuumCard extends LitElement {
     return { x: e.points[0], y: e.points[1], angle: e.angle ?? 0 };
   }
 
+  private _pathPoints(): number[] {
+    return this._map?.entities.find((x) => x.type === "path")?.points ?? [];
+  }
+
+  private _noGlide(): boolean {
+    return this._config?.animations === false || window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  }
+
+  /** Show the robot where it is now, with its whole path, and forget the history. */
+  private _snap(target: Pose | null) {
+    const path = this._pathPoints();
+    const n = path.length / 2;
+    this._pose = target;
+    this._arrived = performance.now();
+    this._samples = target ? [{ t: this._arrived, pose: target, n }] : [];
+    this._setTrail(path, n);
+    this._tail = [];
+  }
+
+  private _setTrail(path: number[], n: number) {
+    if (n === this._trailN && this._trail) return;
+    this._trailN = n;
+    this._trail = this._view && n >= 2 ? this._view.trailPath(path, n - 1) : null;
+    this._trailEnd = n >= 1 ? [path[2 * (n - 1)], path[2 * (n - 1) + 1]] : null;
+  }
+
   private _glideTo(target: Pose | null) {
     const now = performance.now();
-    const interval = this._lastMapAt ? now - this._lastMapAt : 0;
-    this._lastMapAt = now;
-    const still =
+    const path = this._pathPoints();
+    const n = path.length / 2;
+    const last = this._samples[this._samples.length - 1];
+    if (
       !target ||
-      !this._pose ||
-      this._config?.animations === false ||
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches ||
-      Math.hypot(target.x - this._pose.x, target.y - this._pose.y) > 300 || // relocalised or carried: jump
-      interval > 15000; // first update in a long while
-    if (still) {
-      this._glide = null;
-      this._pose = target;
+      !last ||
+      !this._view ||
+      this._noGlide() ||
+      n < last.n || // a new run started, the path was reset
+      Math.hypot(target.x - last.pose.x, target.y - last.pose.y) > 300 || // relocalised or carried: jump
+      now - this._arrived > 30000 // first update in a long while
+    ) {
+      this._snap(target);
       return;
     }
-    this._glide = { from: { ...this._pose! }, to: target!, t0: now, dur: Math.max(250, Math.min(4000, interval)) };
-    if (!this._raf) this._raf = requestAnimationFrame(this._frame);
+    if (target.x === last.pose.x && target.y === last.pose.y && target.angle === last.pose.angle && n === last.n) return;
+    this._gaps = [...this._gaps.slice(-5), now - this._arrived];
+    this._arrived = now;
+    // Even out the timing: updates arrive a little unevenly, which would make the robot rush and
+    // crawl. Space them by the usual gap instead, staying close to when they really arrived.
+    const avg = this._gaps.reduce((x, y) => x + y, 0) / this._gaps.length;
+    const t = Math.max(now - avg * 0.5, Math.min(now + avg * 0.5, last.t + avg));
+    this._samples = [...this._samples.slice(-8), { t, pose: target, n }];
+    if (this._trailN > n) this._trailN = -1;
+    if (!this._raf) {
+      this._lastFrame = 0;
+      this._raf = requestAnimationFrame(this._frame);
+    }
   }
 
   private _frame = () => {
     this._raf = 0;
-    const g = this._glide;
-    if (!g) return;
-    const t = Math.min(1, (performance.now() - g.t0) / g.dur);
-    let da = ((g.to.angle - g.from.angle + 540) % 360) - 180; // turn the short way round
-    this._pose = {
-      x: g.from.x + (g.to.x - g.from.x) * t,
-      y: g.from.y + (g.to.y - g.from.y) * t,
-      angle: g.from.angle + da * t,
-    };
-    this._paintRobot();
-    if (t < 1) this._raf = requestAnimationFrame(this._frame);
-    else this._glide = null;
+    const now = performance.now();
+    const goal = Math.max(1500, Math.min(10000, Math.max(...this._gaps, 0) * 2));
+    // change the delay gently: never so fast that the robot stalls or runs backwards
+    const dt = this._lastFrame ? Math.min(100, now - this._lastFrame) : 16;
+    this._lastFrame = now;
+    this._delay = this._delay ? this._delay + Math.max(-0.3 * dt, Math.min(0.3 * dt, goal - this._delay)) : goal;
+    const rt = now - this._delay;
+    const ss = this._samples;
+    let i = ss.findIndex((x) => x.t > rt);
+    const path = this._pathPoints();
+    let pose: Pose;
+    let heading: number | null = null;
+    if (i <= 0) {
+      // caught up with the newest position (i = -1), or still before the first one (i = 0)
+      const s0 = i === 0 ? ss[0] : ss[ss.length - 1];
+      pose = { ...s0.pose };
+      this._setTrail(path, s0.n);
+      this._tail = [];
+    } else {
+      const a = ss[i - 1];
+      const b = ss[i];
+      // the route the robot took between the two: through the path points that came with b
+      const pts: [number, number][] = [[a.pose.x, a.pose.y]];
+      for (let j = a.n; j < Math.min(b.n, path.length / 2); j++) pts.push([path[2 * j], path[2 * j + 1]]);
+      pts.push([b.pose.x, b.pose.y]);
+      const cum = [0];
+      for (let j = 1; j < pts.length; j++) cum.push(cum[j - 1] + Math.hypot(pts[j][0] - pts[j - 1][0], pts[j][1] - pts[j - 1][1]));
+      const d = cum[cum.length - 1] * Math.max(0, Math.min(1, (rt - a.t) / (b.t - a.t)));
+      let j = 1;
+      while (j < pts.length - 1 && cum[j] < d) j++;
+      const p0 = pts[j - 1];
+      const p1 = pts[j];
+      const f = Math.max(0, Math.min(1, (d - cum[j - 1]) / (cum[j] - cum[j - 1] || 1)));
+      const x = p0[0] + (p1[0] - p0[0]) * f;
+      const y = p0[1] + (p1[1] - p0[1]) * f;
+      if (Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) > 2) heading = (Math.atan2(p1[1] - p0[1], p1[0] - p0[0]) * 180) / Math.PI + 90;
+      pose = { x, y, angle: b.pose.angle };
+      this._setTrail(path, a.n);
+      this._tail = [...pts.slice(0, j), [x, y]];
+    }
+    // face the way it's moving, turning smoothly; when standing, the reported heading
+    const prev = this._pose ?? pose;
+    const want = heading ?? pose.angle;
+    const da = ((want - prev.angle + 540) % 360) - 180; // the short way round
+    pose.angle = prev.angle + da * 0.2;
+    this._pose = pose;
+    this._paintRobot(this._tail);
+    const moving = i > 0 || Math.abs(da) > 0.5 || i === 0;
+    if (moving) this._raf = requestAnimationFrame(this._frame);
   };
 
   /** Draw the robot layer and move the robot's status badge along with it. */
-  private _paintRobot() {
+  private _paintRobot(tail: [number, number][] = this._tail) {
+    this._tail = tail;
     const canvas = this.renderRoot.querySelector<HTMLCanvasElement>("canvas.robot-layer");
     const wrap = this.renderRoot.querySelector<HTMLElement>(".map-wrap");
     if (!canvas || !wrap || !this._view) return;
@@ -193,7 +282,8 @@ export class MqttVacuumCard extends LitElement {
     const h = wrap.clientHeight;
     if (!w || !h) return;
     const pose = this._pose ?? this._robotTarget();
-    this._view.drawRobotLayer(canvas, w, h, this._colors(), pose);
+    const line = this._trailEnd && tail.length ? [this._trailEnd, ...tail] : tail;
+    this._view.drawRobotLayer(canvas, w, h, this._colors(), pose, this._trail, line);
     // the badge is placed for the newest position; shift it to where the robot is drawn
     const badge = this.renderRoot.querySelector<HTMLElement>(".badge.on-robot");
     const target = this._robotTarget();

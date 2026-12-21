@@ -39,8 +39,8 @@ def new_plan(robot: str, name: str = "New plan") -> dict[str, Any]:
         "rooms": [],  # empty = whole home
         "mode": {"operation_mode": None, "fan_speed": None, "water_usage": None, "iterations": 1},
         "window": {"start": "09:00", "end": "18:00"},
-        "presence": {"only_when_away": False, "on_return": "resume", "if_never_empty": "tomorrow"},
-        "skip_overlap": False,
+        "presence": {"only_when_away": True, "on_return": "resume", "if_never_empty": "tomorrow"},
+        "skip_overlap": True,
         "notify": {
             "reminder": {
                 "enabled": False,
@@ -75,9 +75,12 @@ def normalize_plan(plan: dict[str, Any]) -> dict[str, Any]:
     if out["presence"]["if_never_empty"] not in IF_NEVER_EMPTY:
         out["presence"]["if_never_empty"] = "tomorrow"
     out["rooms"] = [str(r) for r in out.get("rooms") or []]
-    # older plans had a vacuum-only version of the overlap rule
-    if plan.get("skip_if_mopped") and "skip_overlap" not in plan:
-        out["skip_overlap"] = True
+    # older plans had a vacuum-only version of the overlap rule; plans saved before a setting
+    # existed keep it off, only brand new plans get the new defaults
+    if "skip_overlap" not in plan:
+        out["skip_overlap"] = bool(plan.get("skip_if_mopped"))
+    if "only_when_away" not in (plan.get("presence") or {}):
+        out["presence"]["only_when_away"] = False
     out["skip_overlap"] = bool(out.get("skip_overlap"))
     out["name"] = str(out.get("name") or "Plan")[:60]
     return out

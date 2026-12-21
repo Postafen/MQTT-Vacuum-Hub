@@ -261,7 +261,7 @@ export class MapView {
     for (const e of this.map.entities) {
       switch (e.type) {
         case "path":
-          line(e.points, c.path, 1);
+          if (!o.skipRobot) line(e.points, c.path, 1); // otherwise drawn with the robot, so it ends at the robot
           break;
         case "predicted_path":
           line(e.points, c.path, 1, [4, 4]);
@@ -425,8 +425,34 @@ export class MapView {
     ctx.restore();
   }
 
-  /** Draw only the robot, on a separate canvas on top of the map. Cheap enough to run every frame. */
-  drawRobotLayer(canvas: HTMLCanvasElement, cssWidth: number, cssHeight: number, c: MapColors, pose: Pose | null) {
+  /** The robot's path up to (and including) point `upto`, in map pixels, for the robot layer. */
+  trailPath(points: number[], upto: number): Path2D {
+    const ps = this.pixelSize;
+    const path = new Path2D();
+    const n = Math.min(points.length / 2, upto + 1);
+    for (let i = 0; i < n; i++) {
+      const x = points[2 * i] / ps;
+      const y = points[2 * i + 1] / ps;
+      if (i) path.lineTo(x, y);
+      else path.moveTo(x, y);
+    }
+    return path;
+  }
+
+  /**
+   * Draw the robot's path and the robot on a separate canvas on top of the map. Cheap enough to run
+   * every frame: `trail` is the path already behind the robot (built once per map update) and `tail`
+   * the newest stretch, in map centimetres, ending where the robot is drawn.
+   */
+  drawRobotLayer(
+    canvas: HTMLCanvasElement,
+    cssWidth: number,
+    cssHeight: number,
+    c: MapColors,
+    pose: Pose | null,
+    trail: Path2D | null = null,
+    tail: [number, number][] = [],
+  ) {
     const dpr = window.devicePixelRatio || 1;
     const w = Math.round(cssWidth * dpr);
     const h = Math.round(cssHeight * dpr);
@@ -439,12 +465,22 @@ export class MapView {
     this.fit(cssWidth, cssHeight);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, cssWidth, cssHeight);
-    if (!pose) return;
     const [ma, mb, me, mc, md, mf] = this.m;
     const k = this.scale;
     ctx.transform(k * ma, k * mc, k * mb, k * md, this.offX + k * me, this.offY + k * mf);
     const ps = this.pixelSize;
-    this.paintRobot(ctx, pose.x / ps, pose.y / ps, pose.angle, 1 / this.scale, c);
+    const s = 1 / this.scale;
+    ctx.lineWidth = s;
+    ctx.strokeStyle = c.path;
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    if (trail) ctx.stroke(trail);
+    if (tail.length > 1) {
+      ctx.beginPath();
+      tail.forEach(([x, y], i) => (i ? ctx.lineTo(x / ps, y / ps) : ctx.moveTo(x / ps, y / ps)));
+      ctx.stroke();
+    }
+    if (pose) this.paintRobot(ctx, pose.x / ps, pose.y / ps, pose.angle, s, c);
   }
 
   /** Screen position (CSS px) of a point in map centimetres. */
