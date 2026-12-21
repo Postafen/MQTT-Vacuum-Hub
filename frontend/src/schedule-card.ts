@@ -114,6 +114,7 @@ export class MqttScheduleCard extends LitElement {
   private _saveAgain = false;
   private _dirty = false;
   private _createdHere = false; // the new plan was created by this editor (Discard deletes it)
+  private _savedJson = ""; // the plan as last saved, so a change event that changes nothing saves nothing
   private _unsub?: Promise<() => void>;
 
   static getConfigElement() {
@@ -647,19 +648,34 @@ export class MqttScheduleCard extends LitElement {
     const { next: _n, today: _t, ...plan } = p;
     this._draft = this._complete(clone(plan as Plan));
     this._open("edit");
+    this._savedJson = JSON.stringify(this._draft);
   }
 
   private _open(which: "edit") {
     this._saveState = "";
     this._dirty = false;
     this._createdHere = false;
+    this._savedJson = "";
     this._draftErr = undefined;
     this._confirmDelete = false;
     this._dialog = which;
   }
 
+  /** A new plan that hasn't been added yet: it only exists in this editor. */
+  private _unsaved(): boolean {
+    return !!this._draft && !this._draft.id;
+  }
+
+  /** Save a new plan, then close. Stays open if saving fails. */
+  private async _add() {
+    this._dirty = true;
+    await this._autosave();
+    if (this._saveState === "saved") this._close();
+  }
+
   private _close() {
-    if (this._dirty) void this._autosave(); // keep the last change
+    // a new plan is only kept with "Add plan"; closing any other way leaves nothing behind
+    if (this._dirty && !this._unsaved()) void this._autosave(); // keep the last change
     const dlg = this.renderRoot.querySelector<HTMLDialogElement>("dialog");
     if (!dlg || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
       dlg?.close();
@@ -683,6 +699,7 @@ export class MqttScheduleCard extends LitElement {
   private _queueSave() {
     this._dirty = true;
     window.clearTimeout(this._saveTimer);
+    if (this._unsaved()) return; // a new plan waits for "Add plan"
     this._saveTimer = window.setTimeout(() => void this._autosave(), 600);
   }
 
@@ -698,6 +715,12 @@ export class MqttScheduleCard extends LitElement {
     this._saveState = "saving";
     const plan = clone(this._draft);
     const isNew = !plan.id;
+    const json = JSON.stringify(plan);
+    if (!isNew && json === this._savedJson) {
+      this._saving = false; // nothing actually changed
+      this._saveState = this._saveState === "saving" ? "saved" : this._saveState;
+      return;
+    }
     if (isNew) delete (plan as Partial<Plan>).id;
     if (!plan.name.trim()) plan.name = this._roomNames(plan);
     try {
@@ -709,6 +732,7 @@ export class MqttScheduleCard extends LitElement {
       }
       this._draftErr = undefined;
       this._saveState = "saved";
+      this._savedJson = JSON.stringify(this._draft);
     } catch (err) {
       this._draftErr = (err as Error).message ?? String(err);
       this._saveState = "error";
@@ -777,6 +801,7 @@ export class MqttScheduleCard extends LitElement {
   }
 
   private _saveText(): string {
+    if (this._unsaved()) return this._saveState === "error" ? "Not added yet" : "Not added until you tap Add plan";
     return {
       "": "Changes are saved as you go",
       saving: "Saving…",
@@ -1072,13 +1097,15 @@ export class MqttScheduleCard extends LitElement {
 
       ${this._draftErr ? html`<div class="err">${this._draftErr}</div>` : nothing}
       <div class="actions">
-        ${p.id && !this._createdHere
-          ? html`<button class="danger" @click=${() => this._delete()}>${this._confirmDelete ? "Tap again to delete" : "Delete"}</button>`
-          : this._createdHere
-            ? html`<button class="danger" @click=${() => this._delete()}>Discard</button>`
-            : nothing}
-        <span class="grow"></span>
-        <button class="primary" @click=${() => this._close()}>Done</button>
+        ${!p.id
+          ? html`<button class="outline" @click=${() => this._close()}>Cancel</button>
+              <span class="grow"></span>
+              <button class="primary" ?disabled=${this._saveState === "saving"} @click=${() => this._add()}>Add plan</button>`
+          : html`${this._createdHere
+                ? html`<button class="danger" @click=${() => this._delete()}>Discard</button>`
+                : html`<button class="danger" @click=${() => this._delete()}>${this._confirmDelete ? "Tap again to delete" : "Delete"}</button>`}
+              <span class="grow"></span>
+              <button class="primary" @click=${() => this._close()}>Done</button>`}
       </div>
     `;
   }
