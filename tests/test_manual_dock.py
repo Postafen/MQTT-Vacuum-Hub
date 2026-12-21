@@ -123,3 +123,29 @@ def test_time_rule_skips_the_dock():
     for t in range(0, 200, 10):
         c.update(today="2026-12-21", now=t, cleaning=True, room="16", mopping=True, at_dock=True)
     assert c.rooms_on("2026-12-21") == {}
+
+
+async def test_lanes_in_a_second_path_count(hass, robot, mqtt_mock):
+    """Dreame and Mova robots start a new path for the lanes after the edge lap."""
+    import json
+    import zlib
+
+    from .conftest import KITCHEN_LANES, make_map, map_payload
+
+    clock = {"t": 1000.0}
+    with patch.object(robot_module.time, "monotonic", lambda: clock["t"]):
+        async_fire_mqtt_message(hass, f"{BASE}/MapData/map-data", map_payload())
+        async_fire_mqtt_message(hass, f"{BASE}/OperationModeControlCapability/preset", "vacuum")
+        status(hass, "cleaning")
+        await hass.async_block_till_done()
+        clock["t"] += 60
+        m = make_map()
+        first = next(e for e in m["entities"] if e["type"] == "path")
+        half = (len(KITCHEN_LANES) // 4) * 2
+        first["points"] = KITCHEN_LANES[:2]  # the first stretch is only where it set off
+        m["entities"].append({"type": "path", "points": KITCHEN_LANES[2:half], "metaData": {}})
+        m["entities"].append({"type": "path", "points": KITCHEN_LANES[half:], "metaData": {}})
+        async_fire_mqtt_message(hass, f"{BASE}/MapData/map-data", zlib.compress(json.dumps(m).encode()))
+        await hass.async_block_till_done()
+    assert robot._path() == KITCHEN_LANES
+    assert robot.summary()["cleaned_today"] == {"16": "vacuum"}

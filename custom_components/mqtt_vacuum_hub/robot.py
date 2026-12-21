@@ -105,15 +105,21 @@ class Robot:
         m = self.state.map
         if not m:
             return
-        path = next((e["points"] for e in m.get("entities", []) if e.get("type") == "path"), None)
-        if path is None:
+        if not any(e.get("type") == "path" for e in m.get("entities", [])):
             return
+        path = self._path()
         self._has_path = True
         self.coverage.update(path, m.get("pixelSize") or 5)
 
     def _path(self) -> list[float]:
+        """The whole path of the run. Some robots (Dreame, Mova) start a new path entity for
+        each stretch, like the edge lap and then the lanes, so they're joined in order."""
         m = self.state.map or {}
-        return next((e["points"] for e in m.get("entities", []) if e.get("type") == "path"), [])
+        points: list[float] = []
+        for e in m.get("entities", []):
+            if e.get("type") == "path":
+                points.extend(e.get("points") or [])
+        return points
 
     @callback
     def _check_new_run(self) -> None:

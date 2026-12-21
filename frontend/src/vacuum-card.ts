@@ -1,3 +1,4 @@
+import { nearestOnPath, plausibleRoute } from "./path-match";
 import { LitElement, html, css, nothing, type PropertyValues, type TemplateResult } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { type Pose, MapView, withAlpha, type Feature, type MapColors } from "./map";
@@ -166,30 +167,26 @@ export class MqttVacuumCard extends LitElement {
     return { x: e.points[0], y: e.points[1], angle: e.angle ?? 0 };
   }
 
+  private _pathKey = -1;
+  private _pathCache: number[] = [];
+
   private _pathPoints(): number[] {
-    return this._map?.entities.find((x) => x.type === "path")?.points ?? [];
+    // some robots (Dreame, Mova) start a new path for each stretch, like the edge lap and then the
+    // lanes: join them in order, or only the first stretch would show
+    const key = this._mapVersion;
+    if (this._pathKey !== key || !this._map) {
+      this._pathKey = key;
+      this._pathCache = (this._map?.entities ?? []).filter((x) => x.type === "path").flatMap((x) => x.points);
+    }
+    return this._pathCache;
   }
 
   private _noGlide(): boolean {
     return this._config?.animations === false || window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   }
 
-  /**
-   * Index of the path point nearest to (x, y), looking at the newest points first. Found by position,
-   * not by counting: Valetudo thins out older parts of the path, which shifts the points' indexes.
-   */
   private _nearestOnPath(path: number[], x: number, y: number): number {
-    const n = path.length / 2;
-    let best = -1;
-    let bestD = Infinity;
-    for (let i = n - 1; i >= Math.max(0, n - 1500); i--) {
-      const d = Math.hypot(path[2 * i] - x, path[2 * i + 1] - y);
-      if (d < bestD) {
-        bestD = d;
-        best = i;
-      }
-    }
-    return bestD < 80 ? best : -1;
+    return nearestOnPath(path, x, y);
   }
 
   /** Show the robot where it is now, with its whole path, and forget the history. */
@@ -208,6 +205,7 @@ export class MqttVacuumCard extends LitElement {
   private _setTrail(path: number[], upto: number, key: string) {
     if (key === this._cutKey && this._trail) return;
     this._cutKey = key;
+    if (upto < 0) upto = path.length / 2 - 1; // no match: show the whole path rather than none
     this._trail = this._view && upto >= 1 ? this._view.trailPath(path, upto) : null;
     this._trailEnd = upto >= 0 ? [path[2 * upto], path[2 * upto + 1]] : null;
   }
@@ -239,6 +237,8 @@ export class MqttVacuumCard extends LitElement {
     const route: [number, number][] = [];
     if (k >= 0) for (let j = k + 1; j < path.length / 2; j++) route.push([path[2 * j], path[2 * j + 1]]);
     route.push([target.x, target.y]);
+    // a wrong match would send it racing along old parts of the path: go straight there instead
+    if (!plausibleRoute(last.pose.x, last.pose.y, route)) route.splice(0, route.length - 1);
     this._gaps = [...this._gaps.slice(-5), now - this._arrived];
     this._arrived = now;
     // Even out the timing: updates arrive a little unevenly, which would make the robot rush and
@@ -1323,7 +1323,14 @@ export class MqttVacuumCard extends LitElement {
             ${this._label("start", label)}
           </button>
           <div class="stop-wrap ${showStop ? "show" : ""}" ?inert=${!showStop}>
-            <button class="stop" aria-label="Stop" title="Stop" @click=${() => this._send("operation", { operation: "STOP" })}>
+            <button
+              class="stop"
+              aria-label=${this._state?.status === "returning" ? "Stop" : "Stop and go home"}
+              title=${this._state?.status === "returning" ? "Stop" : "Stop and go home"}
+              @click=${() =>
+                // ends the job and sends it home; on the way home already, it stops where it is
+                this._send("operation", { operation: this._state?.status === "returning" ? "STOP" : "HOME" })}
+            >
               <ha-icon icon="mdi:stop"></ha-icon>
             </button>
           </div>
