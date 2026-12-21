@@ -75,7 +75,8 @@ def new_plan(robot: str, name: str = "New plan") -> dict[str, Any]:
         "rooms": [],  # empty = whole home
         "mode": {"operation_mode": None, "fan_speed": None, "water_usage": None, "iterations": 1},
         "window": {"start": "09:00", "end": "18:00"},
-        "presence": {"only_when_away": True, "on_return": "resume", "if_never_empty": "tomorrow"},
+        # people: who must be away; empty means everyone in Home Assistant, now and later
+        "presence": {"only_when_away": True, "people": [], "on_return": "resume", "if_never_empty": "tomorrow"},
         "skip_overlap": True,
         "notify": {
             "reminder": {
@@ -110,6 +111,7 @@ def normalize_plan(plan: dict[str, Any]) -> dict[str, Any]:
     rep["every"] = max(1, min(60, int(rep.get("every") or 1)))
     rep["days"] = sorted({int(d) for d in rep.get("days") or [] if 0 <= int(d) <= 6})
     out["mode"]["iterations"] = max(1, min(3, int(out["mode"].get("iterations") or 1)))
+    out["presence"]["people"] = sorted({str(p) for p in out["presence"].get("people") or [] if str(p).startswith("person.")})
     if out["presence"]["on_return"] not in ON_RETURN:
         out["presence"]["on_return"] = "resume"
     if out["presence"]["if_never_empty"] not in IF_NEVER_EMPTY:

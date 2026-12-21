@@ -263,3 +263,25 @@ async def test_skip_a_day_from_the_calendar_and_undo_it(hass, setup, freezer, mq
 
     with pytest.raises(Exception, match="passed"):
         await scheduler.async_skip_day(plan["id"], "2026-12-17", True)
+
+
+async def test_each_plan_picks_who_must_be_away(hass, setup, freezer, mqtt_mock):
+    scheduler, entry, _ = setup
+    hass.states.async_set("person.two", "not_home")
+    # person.one is home, but this plan only waits for person.two
+    presence = {"only_when_away": True, "people": ["person.two"], "on_return": "resume", "if_never_empty": "tomorrow"}
+    plan = await scheduler.async_save_plan(weekly_plan(entry, notify={}, presence=presence))
+    await tick(hass, scheduler, freezer, "09:30")
+    assert scheduler.data["runs"][plan["id"]]["state"] == "running"
+    # everyone (no one picked) includes person.one, who is home
+    assert scheduler.someone_home({"presence": {"people": []}})
+    assert not scheduler.someone_home(plan)
+
+
+def test_plans_from_before_get_the_shared_list():
+    from custom_components.mqtt_vacuum_hub.scheduler import _with_people
+
+    old = {"robot": "r", "presence": {"only_when_away": True}}
+    assert _with_people(old, ["person.one"])["presence"]["people"] == ["person.one"]
+    mine = {"robot": "r", "presence": {"only_when_away": True, "people": []}}
+    assert _with_people(mine, ["person.one"])["presence"]["people"] == []

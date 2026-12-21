@@ -67,7 +67,7 @@ Plans are created and edited in the card and stored by the integration, so they 
 How a plan runs:
 
 - It starts at the earliest start time, as long as the robot is docked or idle. A robot only runs one plan at a time.
-- With **only when nobody is home** it waits until all the people you watch (the cog in the card, by default everyone) are away. If someone comes home while it cleans, it can pause and finish later (only the rooms that are left), finish the room it's in, start over later, or keep cleaning.
+- With **only when nobody is home** it waits until all the people you pick in that plan are away (by default everyone, including people added later). If someone comes home while it cleans, it can pause and finish later (only the rooms that are left), finish the room it's in, start over later, or keep cleaning.
 - If it can't start before the latest start time, it moves to the next day, cleans anyway, or is skipped, as you choose.
 - In messages, `{robot}`, `{plan}`, `{rooms}`, `{area}` and `{time}` are filled in.
 

@@ -16,7 +16,7 @@ export interface Plan {
   rooms: string[];
   mode: { operation_mode: string | null; fan_speed: string | null; water_usage: string | null; iterations: number };
   window: { start: string; end: string };
-  presence: { only_when_away: boolean; on_return: string; if_never_empty: string };
+  presence: { only_when_away: boolean; people?: string[]; on_return: string; if_never_empty: string };
   skip_overlap: boolean;
   notify: { reminder: NotifyCfg; start: NotifyCfg; end: NotifyCfg };
   skip_next: boolean;
@@ -58,8 +58,6 @@ export interface Schedule {
   auto: boolean;
   auto_resume: string | null;
   people: string[];
-  people_used: string[];
-  someone_home: boolean;
   recipients: { name: string; service: string }[];
   plans: PlanView[];
   robots: ScheduleRobot[];

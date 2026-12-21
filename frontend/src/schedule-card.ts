@@ -93,7 +93,7 @@ export class MqttScheduleCard extends LitElement {
   private _filter = "all";
   private _draft?: Plan;
   private _draftErr?: string;
-  private _dialog: "" | "edit" | "settings" = "";
+  private _dialog: "" | "edit" = "";
   private _confirmDelete = false;
   private _busy = "";
   private _unsub?: Promise<() => void>;
@@ -225,7 +225,7 @@ export class MqttScheduleCard extends LitElement {
     if (run?.state === "running") return "Cleaning now";
     if (run?.state === "paused") return "Paused, continues when the house is empty";
     if (run?.state === "waiting") {
-      const someoneHome = plan.presence.only_when_away && this._data.someone_home;
+      const someoneHome = plan.presence.only_when_away && this._peopleHome(plan).length > 0;
       return someoneHome
         ? `Today, waiting for an empty house until ${plan.window.end}`
         : `Today, ${plan.window.start}–${plan.window.end}`;
@@ -237,9 +237,21 @@ export class MqttScheduleCard extends LitElement {
     return `${done}Next: ${dayName(plan.next, this._data.today)}${plan.skip_next ? " (next one skipped)" : ""}`;
   }
 
-  private _peopleHome(): string[] {
-    if (!this.hass || !this._data) return [];
-    return this._data.people_used
+  /** Everyone in Home Assistant. */
+  private _persons(): string[] {
+    return Object.keys(this.hass?.states ?? {})
+      .filter((e) => e.startsWith("person."))
+      .sort();
+  }
+
+  /** Who must be away for this plan: its own choice, or everyone. */
+  private _planPeople(plan: Plan): string[] {
+    return plan.presence.people?.length ? plan.presence.people : this._persons();
+  }
+
+  private _peopleHome(plan: Plan): string[] {
+    if (!this.hass) return [];
+    return this._planPeople(plan)
       .filter((p) => this.hass!.states[p]?.state === "home")
       .map((p) => String(this.hass!.states[p]?.attributes.friendly_name ?? p));
   }
@@ -269,9 +281,6 @@ export class MqttScheduleCard extends LitElement {
                 : "No plans yet"}
             </div>
           </div>
-          <button class="square" aria-label="Schedule settings" title="Who to watch at home" @click=${() => this._open("settings")}>
-            <ha-icon icon="mdi:cog-outline"></ha-icon>
-          </button>
           <button class="square" aria-label="New plan" title="New plan" @click=${() => this._newPlan()}>
             <ha-icon icon="mdi:plus"></ha-icon>
           </button>
@@ -344,10 +353,10 @@ export class MqttScheduleCard extends LitElement {
       </div>`;
     }
     const paused = plans.find((p) => p.today?.state === "paused");
-    const waiting = plans.find((p) => p.today?.state === "waiting" && p.presence.only_when_away && d.someone_home);
+    const waiting = plans.find((p) => p.today?.state === "waiting" && p.presence.only_when_away && this._peopleHome(p).length);
     const plan = paused ?? waiting;
     if (!plan) return nothing;
-    const home = this._peopleHome();
+    const home = this._peopleHome(plan);
     const who = home.length ? `${home.join(" and ")} ${home.length === 1 ? "is" : "are"} home. ` : "";
     return html`<div class="banner warn">
       <ha-icon icon="mdi:account-multiple-outline"></ha-icon>
@@ -532,7 +541,7 @@ export class MqttScheduleCard extends LitElement {
     this._open("edit");
   }
 
-  private _open(which: "edit" | "settings") {
+  private _open(which: "edit") {
     this._draftErr = undefined;
     this._confirmDelete = false;
     this._dialog = which;
@@ -614,7 +623,7 @@ export class MqttScheduleCard extends LitElement {
       }}
       @click=${(e: MouseEvent) => e.target === e.currentTarget && this._close()}
     >
-      <div class="dialog-body">${this._dialog === "edit" ? this._renderEditor() : this._renderSettings()}</div>
+      <div class="dialog-body">${this._renderEditor()}</div>
     </dialog>`;
   }
 
@@ -623,43 +632,6 @@ export class MqttScheduleCard extends LitElement {
       <button class="close" aria-label="Close" @click=${() => this._close()}><ha-icon icon="mdi:close"></ha-icon></button>
       <div class="dlg-title">${title}</div>
     </div>`;
-  }
-
-  private _renderSettings() {
-    const d = this._data!;
-    const persons = Object.keys(this.hass!.states)
-      .filter((e) => e.startsWith("person."))
-      .sort();
-    const chosen = d.people.length ? d.people : persons;
-    const toggle = (p: string) => {
-      const next = chosen.includes(p) ? chosen.filter((x) => x !== p) : [...chosen, p];
-      this._ws({ type: "settings", people: next.length === persons.length ? [] : next, recipients: d.recipients });
-    };
-    return html`
-      ${this._dlgHeader("Schedule settings")}
-      <section>
-        <h2>People at home</h2>
-        <p class="hint">Plans set to "only when nobody is home" wait until all of these people are away.</p>
-        ${persons.length
-          ? html`<div class="chips">
-              ${persons.map((p) => {
-                const st = this.hass!.states[p];
-                const on = chosen.includes(p);
-                return html`<button class="chip ${on ? "on" : ""}" aria-pressed=${on} @click=${() => toggle(p)}>
-                  ${String(st.attributes.friendly_name ?? p)} · ${st.state === "home" ? "home" : "away"}
-                </button>`;
-              })}
-            </div>`
-          : html`<p class="hint">No people in Home Assistant yet. Add them under Settings → People.</p>`}
-      </section>
-      <section>
-        <h2>Notifications</h2>
-        <p class="hint">
-          Each plan picks who gets its messages from your Home Assistant notify services (phones, speakers, TVs). Set them
-          up in each plan.
-        </p>
-      </section>
-    `;
   }
 
   private _switchRow(label: string, checked: boolean, onChange: (v: boolean) => void, sub?: string) {
@@ -714,7 +686,14 @@ export class MqttScheduleCard extends LitElement {
       .filter((s) => s !== "send_message")
       .map((s) => `notify.${s}`)
       .sort();
-    const people = this._data!.people_used;
+    const persons = this._persons();
+    const chosen = this._planPeople(p);
+    const togglePerson = (e: string) => {
+      const next = chosen.includes(e) ? chosen.filter((x) => x !== e) : [...chosen, e];
+      if (!next.length) return; // someone has to be picked
+      // everyone ticked is stored as "everyone", so people added later are included too
+      this._set((x) => (x.presence.people = next.length === persons.length ? [] : next.sort()));
+    };
     return html`
       ${this._dlgHeader(p.id ? "Edit plan" : "New plan")}
 
@@ -848,22 +827,26 @@ export class MqttScheduleCard extends LitElement {
 
       <section>
         <h2>People at home</h2>
-        ${this._switchRow("Only clean when nobody is home", p.presence.only_when_away, (v) =>
+        ${this._switchRow("Clean only when none of these people are home", p.presence.only_when_away, (v) =>
           this._set((x) => (x.presence.only_when_away = v)),
         )}
         ${p.presence.only_when_away
-          ? html`<div class="chips watch">
-                <span class="hint">Watching</span>
-                ${people.length
-                  ? people.map((e) => {
-                      const st = this.hass!.states[e];
-                      return html`<span class="chip static ${st?.state === "home" ? "on" : ""}"
-                        >${String(st?.attributes.friendly_name ?? e)} · ${st?.state === "home" ? "home" : "away"}</span
-                      >`;
-                    })
-                  : html`<span class="hint">nobody (add people in Home Assistant)</span>`}
-                <button class="link" @click=${() => this._open("settings")}>Change</button>
-              </div>
+          ? html`${persons.length
+                ? html`<div class="chips">
+                      ${persons.map((e) => {
+                        const st = this.hass!.states[e];
+                        const on = chosen.includes(e);
+                        return html`<button class="chip ${on ? "on" : ""}" aria-pressed=${on} @click=${() => togglePerson(e)}>
+                          ${String(st?.attributes.friendly_name ?? e)} · ${st?.state === "home" ? "home" : "away"}
+                        </button>`;
+                      })}
+                    </div>
+                    <p class="hint">
+                      ${p.presence.people?.length
+                        ? "It waits until all the people picked here are away."
+                        : "Everyone is picked, also people you add to Home Assistant later."}
+                    </p>`
+                : html`<p class="hint">No people in Home Assistant yet. Add them under Settings → People.</p>`}
               <div class="sub-title">If someone comes home while it cleans</div>
               <div class="radios">
                 ${ON_RETURN.map(([v, title, sub]) => {

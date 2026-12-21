@@ -7,10 +7,10 @@ from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+from homeassistant.const import EVENT_STATE_CHANGED
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.event import (
-    async_track_state_change_event,
     async_track_time_interval,
 )
 from homeassistant.helpers.storage import Store
@@ -59,6 +59,14 @@ READY = ("docked", "idle")
 Listener = Callable[[], None]
 
 
+def _with_people(plan: dict[str, Any], shared: list[str]) -> dict[str, Any]:
+    """Plans from before each plan chose its own people get the list that was shared by all plans."""
+    presence = dict(plan.get("presence") or {})
+    if "people" not in presence:
+        presence["people"] = list(shared)
+    return {**plan, "presence": presence}
+
+
 def _hm(value: str) -> tuple[int, int]:
     try:
         h, m = value.split(":")[:2]
@@ -92,9 +100,8 @@ class Scheduler:
         self.data = {
             "auto": stored.get("auto", True),
             "auto_resume": stored.get("auto_resume"),
-            "people": stored.get("people", []),
             "recipients": stored.get("recipients", []),
-            "plans": [normalize_plan(p) for p in stored.get("plans", [])],
+            "plans": [normalize_plan(_with_people(p, stored.get("people", []))) for p in stored.get("plans", [])],
             "last_done": stored.get("last_done", {}),
             "moved": stored.get("moved", {}),
             "history": stored.get("history", []),
@@ -133,21 +140,25 @@ class Scheduler:
 
     @callback
     def _track_people(self) -> None:
+        """Check the plans again whenever anyone comes or goes."""
         if self._presence_unsub:
-            self._presence_unsub()
-            self._presence_unsub = None
-        people = self._people()
-        if people:
-            self._presence_unsub = async_track_state_change_event(
-                self.hass, people, self._on_presence
-            )
+            return
 
-    def _people(self) -> list[str]:
-        return self.data.get("people") or self.hass.states.async_entity_ids("person")
+        @callback
+        def is_person(data: Any) -> bool:
+            return str(data.get("entity_id", "")).startswith("person.")
 
-    def someone_home(self) -> bool:
+        self._presence_unsub = self.hass.bus.async_listen(
+            EVENT_STATE_CHANGED, self._on_presence, event_filter=is_person
+        )
+
+    def people(self, plan: dict[str, Any]) -> list[str]:
+        """Who must be away for this plan: its own choice, or everyone."""
+        return plan["presence"].get("people") or sorted(self.hass.states.async_entity_ids("person"))
+
+    def someone_home(self, plan: dict[str, Any]) -> bool:
         return any(
-            (st := self.hass.states.get(p)) is not None and st.state == "home" for p in self._people()
+            (st := self.hass.states.get(p)) is not None and st.state == "home" for p in self.people(plan)
         )
 
     # ------------------------------------------------------------ listeners
@@ -277,13 +288,12 @@ class Scheduler:
         await self._async_tick()
 
     async def async_set_settings(self, people: list[str], recipients: list[dict[str, str]]) -> None:
-        self.data["people"] = [p for p in people if p.startswith("person.")]
+        """Kept for older cards; who counts as at home is now chosen in each plan."""
         self.data["recipients"] = [
             {"name": str(r.get("name") or r["service"])[:40], "service": r["service"]}
             for r in recipients
             if str(r.get("service", "")).startswith("notify.")
         ]
-        self._track_people()
         self._changed()
 
     async def async_run_now(self, plan_id: str) -> None:
@@ -331,9 +341,7 @@ class Scheduler:
         return {
             "auto": self.data["auto"],
             "auto_resume": self.data["auto_resume"],
-            "people": self.data["people"],
-            "people_used": self._people(),
-            "someone_home": self.someone_home(),
+            "people": sorted(self.hass.states.async_entity_ids("person")),
             "recipients": self.data["recipients"],
             "plans": plans,
             "robots": [self._robot_info(r) for r in robots.values()],
@@ -476,7 +484,7 @@ class Scheduler:
             if now < start:
                 continue
             away_needed = plan["presence"]["only_when_away"]
-            home = self.someone_home()
+            home = self.someone_home(plan)
             if now > end + timedelta(minutes=1):
                 if (
                     away_needed
@@ -558,7 +566,7 @@ class Scheduler:
                 and not run.get("forced")
                 and not run.get("manual")
                 and not run.get("going_home")
-                and self.someone_home()
+                and self.someone_home(plan)
             ):
                 await self._async_someone_returned(plan, run, robot)
 
