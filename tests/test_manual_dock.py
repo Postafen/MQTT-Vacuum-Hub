@@ -83,3 +83,43 @@ async def test_rooms_cleaned_today_reach_the_card(hass, robot, mqtt_mock):
     summary = robot.summary()
     assert summary["cleaned_today"] == {"16": "mop"}
     assert summary["cleaned_date"]
+
+
+
+async def test_washing_mops_at_the_dock_is_not_cleaning_the_room(hass, robot, mqtt_mock):
+    """The status says cleaning while it washes its mops at the dock, and the map still shows the last run's path."""
+    from .conftest import KITCHEN_LANES, map_payload
+
+    dock = (100, 100)  # the dock is in the Kitchen on the test map
+    clock = {"t": 1000.0}
+
+    async def at(seconds, path, pos):
+        clock["t"] += seconds
+        async_fire_mqtt_message(hass, f"{BASE}/MapData/map-data", map_payload(path, pos))
+        await hass.async_block_till_done()
+
+    with patch.object(robot_module.time, "monotonic", lambda: clock["t"]):
+        status(hass, "docked")
+        async_fire_mqtt_message(hass, f"{BASE}/OperationModeControlCapability/preset", "vacuum_and_mop")
+        await at(0, KITCHEN_LANES, dock)  # yesterday's run, still on the map
+        robot.cleaned.rooms = {}
+        status(hass, "cleaning")  # washing the mops first
+        await hass.async_block_till_done()
+        for _ in range(12):
+            await at(10, KITCHEN_LANES, dock)
+        assert robot.summary()["cleaned_today"] == {}
+        # then the new run's path starts from nothing and it cleans the Kitchen
+        await at(10, [], dock)
+        await at(10, KITCHEN_LANES[:8], (165, 95))
+        assert robot.summary()["cleaned_today"] == {}  # a quarter of the room isn't cleaned yet
+        await at(10, KITCHEN_LANES, (60, 195))
+    assert robot.summary()["cleaned_today"] == {"16": "mop"}
+
+
+def test_time_rule_skips_the_dock():
+    from custom_components.mqtt_vacuum_hub.cleaned import CleanedToday
+
+    c = CleanedToday()
+    for t in range(0, 200, 10):
+        c.update(today="2026-12-21", now=t, cleaning=True, room="16", mopping=True, at_dock=True)
+    assert c.rooms_on("2026-12-21") == {}

@@ -11,10 +11,11 @@ from homeassistant.components import mqtt
 from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import discovery
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.loader import async_get_integration
@@ -74,6 +75,8 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         scheduler.async_stop()
 
     hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _stop)
+    # one Auto cleaning switch for the whole schedule (it isn't tied to one robot)
+    hass.async_create_task(discovery.async_load_platform(hass, Platform.SWITCH, DOMAIN, {}, config))
 
     async def clean_area(call: ServiceCall) -> None:
         params = {k: v for k, v in call.data.items() if k != "area_id"}

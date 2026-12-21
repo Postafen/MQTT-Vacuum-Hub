@@ -55,6 +55,7 @@ class CleanedToday:
         room: str | None,
         mopping: bool,
         coverage: dict[str, float] | None = None,
+        at_dock: bool = False,
     ) -> bool:
         """Feed the robot's current state. Returns True when the list changed.
 
@@ -65,13 +66,14 @@ class CleanedToday:
         if self.date != today:
             changed = bool(self.rooms)
             self.date, self.rooms = today, {}
-        if coverage:
+        if coverage is not None:  # the robot sends its path: go by coverage only
             if cleaning:
                 for seg, share in coverage.items():
                     if share >= CLEANED_SHARE:
                         changed |= self._mark(seg, mopping)
             return changed
-        if not cleaning or room is None:
+        # without a path: time spent in a room, but not at the dock (it washes its mops there)
+        if not cleaning or room is None or at_dock:
             self._room = self._since = None
             return changed
         if room != self._room:

@@ -64,8 +64,10 @@ def make_map() -> dict:
 KITCHEN_LANES = [v for i in range(6) for v in ((60, 70 + 25 * i, 165, 70 + 25 * i) if i % 2 == 0 else (165, 70 + 25 * i, 60, 70 + 25 * i))]
 
 
-def map_payload(path: list[float] | None = None) -> bytes:
+def map_payload(path: list[float] | None = None, robot: tuple[float, float] | None = None) -> bytes:
     m = make_map()
     if path is not None:
         next(e for e in m["entities"] if e["type"] == "path")["points"] = path
+    if robot is not None:
+        next(e for e in m["entities"] if e["type"] == "robot_position")["points"] = list(robot)
     return zlib.compress(json.dumps(m).encode())

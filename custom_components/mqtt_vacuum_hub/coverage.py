@@ -27,6 +27,11 @@ class Coverage:
         self.covered = set()
         self._done = 0
 
+    def start_run(self, path: list[float]) -> None:
+        """A new run starts: forget what's covered and ignore the path so far (it's the last run's)."""
+        self.covered = set()
+        self._done = len(path) // 2
+
     def update(self, path: list[float], pixel_size: int) -> None:
         """Trace the new part of the path. A shorter path means a new run started."""
         if pixel_size != self._ps or not self._disk:

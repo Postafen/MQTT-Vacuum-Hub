@@ -498,7 +498,7 @@ class Scheduler:
                 run["minutes"] = round((stats.get("time") or 0) / 60)
                 # rooms it was meant to clean but never got into (a closed door, a blocked doorway)
                 coverage = run.setdefault("coverage", {})
-                for seg, share in robot.room_coverage(fresh=True).items():
+                for seg, share in (robot.room_coverage(fresh=True) or {}).items():
                     coverage[seg] = max(share, coverage.get(seg, 0))
                 if coverage:
                     missed = [r for r in run.get("planned_rooms", []) if coverage.get(r, 0) < MISSED_BELOW]
@@ -557,7 +557,7 @@ class Scheduler:
         plan, run = active
         # how much of each room the path covered; keep the best seen (a pause can start a new path)
         best = run.setdefault("coverage", {})
-        for seg, share in robot.room_coverage().items():
+        for seg, share in (robot.room_coverage() or {}).items():
             if share > best.get(seg, 0):
                 best[seg] = share
         room = robot_segment(robot.state.map)

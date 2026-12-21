@@ -17,7 +17,7 @@ A Home Assistant integration and dashboard cards for robot vacuums running [Vale
 - **Only when nobody is home**, with a choice of what happens when someone comes back, and what to do if the house never empties.
 - **No double cleaning**: a vacuum-only plan can skip rooms that a vacuum and mop plan cleans the same day.
 - **Notifications** per plan: a reminder on cleaning days (pick things up from the floor), and messages when cleaning starts and finishes, each sent to the phones you pick.
-- **Auto cleaning switch** to pause every plan, for example on holiday, with an optional date to turn back on.
+- **Auto cleaning switch** to pause every plan, for example on holiday, with an optional date to turn back on. It is also a Home Assistant switch, `switch.auto_cleaning`, for dashboards, automations and voice.
 
 Coming next: dock controls that are only available through Valetudo's web API.
 

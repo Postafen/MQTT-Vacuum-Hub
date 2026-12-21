@@ -36,6 +36,7 @@ from .valetudo import (
 
 _LOGGER = logging.getLogger(__name__)
 
+AT_DOCK_CM = 60  # this close to the dock, the robot counts as at the dock
 COVERAGE_EVERY = 10  # seconds between working out how much of each room is covered
 DOCK_POLL = 0.25  # seconds between status checks while docking after manual control
 DOCK_SETTLE = 1.0  # extra wait after manual control has ended
@@ -60,6 +61,8 @@ class Robot:
         self.coverage = Coverage()
         self._coverage_at = 0.0
         self._coverage: dict[str, float] = {}
+        self._has_path = False  # has this robot ever sent its path? if not, go by time in rooms
+        self._last_status: str | None = None
         self._cleaned_store: Store[dict[str, Any]] = Store(hass, 1, f"{DOMAIN}.cleaned_{entry.entry_id}")
 
     @property
@@ -84,8 +87,13 @@ class Robot:
         today = dt_util.now().date().isoformat()
         return {**self.state.summary(), "cleaned_today": self.cleaned.rooms_on(today), "cleaned_date": today}
 
-    def room_coverage(self, fresh: bool = False) -> dict[str, float]:
-        """Share of each room the robot's path has covered this run (0 to 1), at most 10 s old."""
+    def room_coverage(self, fresh: bool = False) -> dict[str, float] | None:
+        """Share of each room the robot's path has covered this run (0 to 1), at most 10 s old.
+
+        None for a robot that doesn't send its path.
+        """
+        if not self._has_path:
+            return None
         now = time.monotonic()
         if self.state.map and (fresh or now - self._coverage_at >= COVERAGE_EVERY):
             self._coverage_at = now
@@ -100,7 +108,30 @@ class Robot:
         path = next((e["points"] for e in m.get("entities", []) if e.get("type") == "path"), None)
         if path is None:
             return
+        self._has_path = True
         self.coverage.update(path, m.get("pixelSize") or 5)
+
+    def _path(self) -> list[float]:
+        m = self.state.map or {}
+        return next((e["points"] for e in m.get("entities", []) if e.get("type") == "path"), [])
+
+    @callback
+    def _check_new_run(self) -> None:
+        """When cleaning starts from the dock or from standing, the path on the map is the last run's."""
+        status = self.state.value("StatusStateAttribute", "status")
+        if status == "cleaning" and self._last_status not in ("cleaning", "paused", "returning", "moving"):
+            self.coverage.start_run(self._path())
+            self._coverage = {}
+            self._coverage_at = 0.0
+        self._last_status = status
+
+    def _at_dock(self) -> bool:
+        m = self.state.map or {}
+        pos = next((e["points"] for e in m.get("entities", []) if e.get("type") == "robot_position"), None)
+        dock = next((e["points"] for e in m.get("entities", []) if e.get("type") == "charger_location"), None)
+        if not pos or not dock or len(pos) < 2 or len(dock) < 2:
+            return False
+        return ((pos[0] - dock[0]) ** 2 + (pos[1] - dock[1]) ** 2) ** 0.5 < AT_DOCK_CM
 
     @callback
     def _track_cleaned(self) -> bool:
@@ -112,6 +143,7 @@ class Robot:
             room=robot_segment(self.state.map),
             mopping=is_mopping(summary),
             coverage=self.room_coverage(),
+            at_dock=self._at_dock(),
         )
         if changed:
             self._cleaned_store.async_delay_save(self.cleaned.as_dict, 10)
@@ -169,6 +201,8 @@ class Robot:
             _LOGGER.warning("Map from %s could not be read: %s", self.name, self.state.map_error)
         if CHANGED_SEGMENTS in changed:
             self._check_rooms()
+        if CHANGED_STATE in changed:
+            self._check_new_run()
         if CHANGED_MAP in changed:
             self._update_coverage()
         if (CHANGED_MAP in changed or CHANGED_STATE in changed) and self._track_cleaned():
