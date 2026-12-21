@@ -17,6 +17,7 @@ IF_NEVER_EMPTY = ("tomorrow", "run_anyway", "skip")
 # Day markers shown in the card's calendar
 PLANNED = "planned"
 DONE = "done"
+PARTIAL = "partial"  # done, but some rooms couldn't be reached
 MISSED = "missed"
 SKIPPED = "skipped"  # skipped by the "mopped the same day" rule, or by you
 MOVED = "moved"  # tried, nobody left the house, moved to the next day
@@ -26,6 +27,41 @@ PAUSED = "paused"  # today: paused because someone came home
 STOPPED = "stopped"
 ERROR = "error"
 OFF = "off"  # auto cleaning is switched off
+
+
+# {robot}, {task}, {rooms}, {plan}, {area} and {time} are filled in when the message is sent
+DEFAULT_MESSAGES = {
+    "reminder": "{robot} would like to {task} {rooms} today. Please clear the floors.",
+    "start": "{robot} started to {task} {rooms}.",
+    "end": "{robot} finished cleaning {rooms}: {area} m² in {time}.",
+}
+# earlier defaults: plans that still have them get the new ones
+OLD_DEFAULTS = {
+    "reminder": ("The vacuum runs today. Please pick things up from the floor.",),
+    "start": ("{robot} started: {rooms}",),
+    "end": ("{robot} finished: {area} m² in {time}",),
+}
+
+TASKS = {
+    "vacuum": "vacuum",
+    "mop": "mop",
+    "vacuum_and_mop": "vacuum and mop",
+    "vacuum_then_mop": "vacuum and then mop",
+}
+
+
+def task_text(plan: dict[str, Any]) -> str:
+    """What the robot does, for messages: "vacuum", "mop", "vacuum and mop"..."""
+    return TASKS.get(operation_mode(plan) or "", "clean")
+
+
+def rooms_text(names: list[str]) -> str:
+    """"the Kitchen", "the Kitchen and Hallway", "the Kitchen, Hallway and Bedroom", or "the whole home"."""
+    if not names:
+        return "the whole home"
+    if len(names) == 1:
+        return f"the {names[0]}"
+    return f"the {', '.join(names[:-1])} and {names[-1]}"
 
 
 def new_plan(robot: str, name: str = "New plan") -> dict[str, Any]:
@@ -45,11 +81,11 @@ def new_plan(robot: str, name: str = "New plan") -> dict[str, Any]:
             "reminder": {
                 "enabled": False,
                 "time": "07:30",
-                "message": "The vacuum runs today. Please pick things up from the floor.",
+                "message": DEFAULT_MESSAGES["reminder"],
                 "to": [],
             },
-            "start": {"enabled": False, "message": "{robot} started: {rooms}", "to": []},
-            "end": {"enabled": False, "message": "{robot} finished: {area} m² in {time}", "to": []},
+            "start": {"enabled": False, "message": DEFAULT_MESSAGES["start"], "to": []},
+            "end": {"enabled": False, "message": DEFAULT_MESSAGES["end"], "to": []},
         },
         "skip_next": False,
     }
@@ -64,6 +100,9 @@ def normalize_plan(plan: dict[str, Any]) -> dict[str, Any]:
     out["notify"] = {
         k: {**base["notify"][k], **((plan.get("notify") or {}).get(k) or {})} for k in base["notify"]
     }
+    for k, cfg in out["notify"].items():
+        if cfg.get("message") in OLD_DEFAULTS.get(k, ()):
+            cfg["message"] = DEFAULT_MESSAGES[k]
     rep = out["repeat"]
     if rep.get("type") not in ("interval", "weekly"):
         rep["type"] = "interval"

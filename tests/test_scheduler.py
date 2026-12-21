@@ -96,7 +96,8 @@ async def test_waits_for_empty_house_pauses_and_resumes(hass, setup, freezer, mq
     sent = published(mqtt_mock)
     clean = [json.loads(p) for t, p in sent if t.endswith("MapSegmentationCapability/clean/set")]
     assert clean and clean[0]["segment_ids"] == ["16", "17"]
-    assert calls[-1].data["message"] == "Example Robot started: Kitchen, Living room"
+    # the old default start text was upgraded to the new one, with the task and rooms filled in
+    assert calls[-1].data["message"] == "Example Robot started to clean the Kitchen and Living room."
     status(hass, "cleaning")
     await hass.async_block_till_done()
 
@@ -118,6 +119,7 @@ async def test_waits_for_empty_house_pauses_and_resumes(hass, setup, freezer, mq
     assert clean[0]["segment_ids"] == ["17"]
     status(hass, "cleaning")
     await hass.async_block_till_done()
+    scheduler.data["runs"][plan["id"]]["visited"] = ["16", "17"]  # it got into both rooms
     status(hass, "docked")
     await hass.async_block_till_done()
     await tick(hass, scheduler, freezer, "11:40")
@@ -199,3 +201,31 @@ async def test_websocket_schedule(hass, setup, hass_ws_client):
     await ws.send_json({"id": 3, "type": f"{DOMAIN}/schedule/save", "plan": {"robot": "nope"}})
     err = await ws.receive_json()
     assert not err["success"] and err["error"]["code"] == "schedule_failed"
+
+
+async def test_blocked_room_is_noted_but_the_run_counts_as_done(hass, setup, freezer, mqtt_mock):
+    scheduler, entry, calls = setup
+    notify = {"end": {"enabled": True, "message": "{robot} finished cleaning {rooms}.", "to": ["notify.phone"]}}
+    plan = await scheduler.async_save_plan(weekly_plan(entry, notify=notify, presence={"only_when_away": False}))
+    await tick(hass, scheduler, freezer, "09:30")
+    run = scheduler.data["runs"][plan["id"]]
+    assert run["state"] == "running" and run["planned_rooms"] == ["16", "17"]
+    status(hass, "cleaning")
+    await hass.async_block_till_done()
+    # the robot is in the Kitchen (see the test map) for a while, and never gets into the Living room
+    async_fire_mqtt_message(hass, f"{BASE}/MapData/map-data", map_payload())
+    await hass.async_block_till_done()
+    freezer.tick(30)
+    async_fire_mqtt_message(hass, f"{BASE}/MapData/map-data", map_payload())
+    await hass.async_block_till_done()
+    assert run["visited"] == ["16"]
+    status(hass, "docked")
+    await hass.async_block_till_done()
+    await tick(hass, scheduler, freezer, "10:30")
+    assert run["state"] == "partial"
+    assert run["detail"] == "Couldn't reach the Living room"
+    assert scheduler.data["last_done"][plan["id"]] == THURSDAY  # done: not tried again tomorrow
+    assert plan["id"] not in scheduler.data["moved"] and plan["id"] not in scheduler.data["carry"]
+    assert calls[-1].data["message"] == "Example Robot finished cleaning the Kitchen. Couldn't reach the Living room."
+    day = next(d for d in scheduler.snapshot()["calendar"] if d["date"] == THURSDAY)
+    assert day["items"] == [{"plan": plan["id"], "status": "partial", "detail": "Couldn't reach the Living room"}]

@@ -19,6 +19,7 @@ from homeassistant.util import dt as dt_util
 from .const import DOMAIN, SIGNAL_ROBOTS_CHANGED
 from .schedule import (
     DONE,
+    PARTIAL,
     ERROR,
     MISSED,
     MOVED,
@@ -35,6 +36,8 @@ from .schedule import (
     next_run_text,
     normalize_plan,
     parse_day,
+    rooms_text,
+    task_text,
 )
 from .valetudo import CHANGED_MAP, CHANGED_STATE, CommandError, robot_segment
 
@@ -45,9 +48,10 @@ _LOGGER = logging.getLogger(__name__)
 
 STORAGE_VERSION = 1
 TICK = timedelta(seconds=30)
-ROOM_DONE_SECONDS = 60  # time spent in a room before it counts as cleaned
+ROOM_DONE_SECONDS = 60  # time spent in a room before it counts as cleaned (and isn't redone after a pause)
+ROOM_VISITED_SECONDS = 15  # time spent in a room before it counts as reached (for "some rooms missed")
 HISTORY_DAYS = 60
-FINAL = (DONE, MISSED, MOVED, SKIPPED, STOPPED, ERROR)
+FINAL = (DONE, PARTIAL, MISSED, MOVED, SKIPPED, STOPPED, ERROR)
 CLEANING = ("cleaning", "moving", "returning")
 READY = ("docked", "idle")
 
@@ -491,7 +495,17 @@ class Scheduler:
                 stats = robot.state.summary()["current"]
                 run["area"] = round((stats.get("area") or 0) / 10000)
                 run["minutes"] = round((stats.get("time") or 0) / 60)
-                self._finish(plan, run, DONE, "")
+                # rooms it was meant to clean but never got into (a closed door, a blocked doorway)
+                reached = set(run.get("visited", [])) | set(run.get("done_rooms", []))
+                missed = [r for r in run.get("planned_rooms", []) if r not in reached] if reached else []
+                if missed:
+                    names = robot.info()["area_names"]
+                    run["missed_rooms"] = missed
+                    room_names = rooms_text([names.get(r) or robot.state.segments.get(r) or r for r in missed])
+                    self._finish(plan, run, PARTIAL, f"Couldn't reach {room_names}")
+                else:
+                    self._finish(plan, run, DONE, "")
+                # done either way: missed rooms aren't tried again tomorrow
                 self.data["last_done"][plan["id"]] = run["date"]
                 self.data["moved"].pop(plan["id"], None)
                 await self._async_notify(plan, "end")
@@ -537,10 +551,17 @@ class Scheduler:
         room = robot_segment(robot.state.map)
         now = dt_util.now()
         if room == run.get("room"):
+            since = dt_util.parse_datetime(run.get("room_since", "")) if run.get("room_since") else None
+            visited = run.setdefault("visited", [])
+            if room and since and (now - since).total_seconds() >= ROOM_VISITED_SECONDS and room not in visited:
+                visited.append(room)
+                self._changed()
             return
         prev, since = run.get("room"), dt_util.parse_datetime(run.get("room_since", "")) if run.get("room_since") else None
         if prev and since and (now - since).total_seconds() >= ROOM_DONE_SECONDS and prev not in run["done_rooms"]:
             run["done_rooms"].append(prev)
+        if prev and since and (now - since).total_seconds() >= ROOM_VISITED_SECONDS and prev not in run.setdefault("visited", []):
+            run["visited"].append(prev)
         run["room"], run["room_since"] = room, now.isoformat()
         if run.get("finish_room") and prev and room != prev:
             run.pop("finish_room", None)
@@ -567,6 +588,7 @@ class Scheduler:
         except CommandError as err:
             self._finish(plan, run, ERROR, str(err))
             return
+        run["planned_rooms"] = sorted(set(run.get("planned_rooms", [])) | set(rooms), key=str)
         first = run["state"] == WAITING
         run["state"] = RUNNING
         run["started"] = dt_util.now().isoformat()
@@ -620,18 +642,23 @@ class Scheduler:
         run = self.data["runs"].get(plan["id"]) or {}
         names = robot.info()["area_names"] if robot else {}
         segs = robot.state.segments if robot else {}
-        room_list = rooms if rooms is not None else (run.get("cleaning_rooms") or plan["rooms"])
-        room_text = ", ".join(names.get(r) or segs.get(r) or r for r in room_list) or "whole home"
+        # the rooms it will actually clean: what's left after other plans, or the plan's own
+        room_list = rooms if rooms is not None else (run.get("cleaning_rooms") or run.get("rooms") or plan["rooms"])
+        if kind == "end" and run.get("missed_rooms"):
+            room_list = [r for r in run.get("planned_rooms", room_list) if r not in run["missed_rooms"]]
         message = format_message(
             cfg.get("message") or "",
             robot=robot.name if robot else "Robot",
             plan=plan["name"],
-            rooms=room_text,
+            task=task_text(plan),
+            rooms=rooms_text([names.get(r) or segs.get(r) or r for r in room_list]),
             area=run.get("area", "–"),
             time=f"{run.get('minutes', '–')} min",
         )
         if error:
             message = f"{robot.name if robot else 'Robot'} stopped with an error: {run.get('detail', '')}"
+        elif kind == "end" and run.get("missed_rooms"):
+            message = f"{message} {run.get('detail', '')}."
         for service in cfg["to"]:
             if not service.startswith("notify."):
                 continue

@@ -10,6 +10,7 @@ const COLORS = ["var(--primary-color)", "#ffb74d", "#ce93d8", "#81c784", "#4db6a
 const STATUS: Record<string, string> = {
   planned: "Planned",
   done: "Done",
+  partial: "Done, some rooms missed",
   missed: "Missed",
   skipped: "Skipped",
   moved: "Moved to the next day",
@@ -230,7 +231,7 @@ export class MqttScheduleCard extends LitElement {
         ? `Today, waiting for an empty house until ${plan.window.end}`
         : `Today, ${plan.window.start}–${plan.window.end}`;
     }
-    const done = run && ["done", "skipped", "missed", "moved", "error"].includes(run.state)
+    const done = run && ["done", "partial", "skipped", "missed", "moved", "error"].includes(run.state)
       ? `Today: ${STATUS[run.state]?.toLowerCase()} · `
       : "";
     if (!plan.next) return `${done}Nothing planned`;
@@ -370,6 +371,8 @@ export class MqttScheduleCard extends LitElement {
     const col = this._color(item.plan);
     if (item.status === "missed" || item.status === "error")
       return html`<ha-icon class="mark-icon" icon="mdi:alert" style="color:var(--warning-color, #ffa600)"></ha-icon>`;
+    if (item.status === "partial")
+      return html`<span class="dot" style="border-color:var(--warning-color, #ffa600);background:${col};opacity:.75"></span>`;
     if (item.status === "moved")
       return html`<ha-icon class="mark-icon" icon="mdi:arrow-right" style="color:${col}"></ha-icon>`;
     const hollow = ["skipped", "off", "paused", "stopped"].includes(item.status);
@@ -408,6 +411,7 @@ export class MqttScheduleCard extends LitElement {
           <span><span class="dot" style="background:var(--primary-color);border-color:var(--primary-color)"></span>Planned</span>
           <span><span class="dot" style="background:var(--primary-color);border-color:var(--primary-color);opacity:.45"></span>Done</span>
           <span><span class="dot" style="border-color:var(--primary-color)"></span>Skipped</span>
+          <span><span class="dot" style="background:var(--primary-color);border-color:var(--warning-color, #ffa600);opacity:.75"></span>Rooms missed</span>
           <span><ha-icon class="mark-icon" icon="mdi:arrow-right"></ha-icon>Moved</span>
           <span><ha-icon class="mark-icon" icon="mdi:alert" style="color:var(--warning-color, #ffa600)"></ha-icon>Missed</span>
         </div>
@@ -416,7 +420,7 @@ export class MqttScheduleCard extends LitElement {
           ${items.length
             ? items.map((it) => {
                 const plan = this._plans.find((p) => p.id === it.plan)!;
-                const bad = ["missed", "error"].includes(it.status);
+                const bad = ["missed", "error", "partial"].includes(it.status);
                 return html`<div class="item">
                   <span class="dot solid" style="background:${this._color(it.plan)};border-color:${this._color(it.plan)}"></span>
                   <span class="grow">${plan.name}${this._robots.length > 1 ? html` · ${this._robot(plan.robot)?.name}` : nothing}</span>
@@ -865,7 +869,9 @@ export class MqttScheduleCard extends LitElement {
       <section>
         <h2>Notifications</h2>
         ${NOTIFY.map(([key, title, sub]) => this._renderNotify(key, title, sub, p.notify[key], services))}
-        <p class="hint">{robot}, {plan}, {rooms}, {area} and {time} are filled in.</p>
+        <p class="hint">
+          {robot}, {task} (vacuum, mop, vacuum and mop…), {rooms}, {plan}, {area} and {time} are filled in.
+        </p>
       </section>
 
       ${this._draftErr ? html`<div class="err">${this._draftErr}</div>` : nothing}

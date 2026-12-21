@@ -3,6 +3,9 @@
 from datetime import date
 
 from custom_components.mqtt_vacuum_hub.schedule import (
+    DEFAULT_MESSAGES,
+    rooms_text,
+    task_text,
     new_plan,
     MISSED,
     OFF,
@@ -174,3 +177,21 @@ def test_kitchen_mop_inside_whole_home_mop():
 def test_old_skip_if_mopped_becomes_skip_overlap():
     assert normalize_plan({"robot": "r", "skip_if_mopped": True})["skip_overlap"] is True
     assert normalize_plan({"robot": "r"})["skip_overlap"] is False
+
+
+def test_message_words():
+    assert task_text(plan(mode={"operation_mode": "vacuum_and_mop"})) == "vacuum and mop"
+    assert task_text(plan(mode={"operation_mode": "mop"})) == "mop"
+    assert task_text(plan()) == "clean"
+    assert rooms_text([]) == "the whole home"
+    assert rooms_text(["Kitchen"]) == "the Kitchen"
+    assert rooms_text(["Kitchen", "Hallway", "Bedroom"]) == "the Kitchen, Hallway and Bedroom"
+    msg = format_message(DEFAULT_MESSAGES["reminder"], robot="Example Robot", task="vacuum and mop", rooms=rooms_text(["Kitchen", "Hallway"]))
+    assert msg == "Example Robot would like to vacuum and mop the Kitchen and Hallway today. Please clear the floors."
+
+
+def test_old_default_messages_are_upgraded_but_own_texts_kept():
+    old = normalize_plan({"robot": "r", "notify": {"reminder": {"message": "The vacuum runs today. Please pick things up from the floor."}}})
+    assert old["notify"]["reminder"]["message"] == DEFAULT_MESSAGES["reminder"]
+    own = normalize_plan({"robot": "r", "notify": {"reminder": {"message": "Toys off the floor!"}}})
+    assert own["notify"]["reminder"]["message"] == "Toys off the floor!"
