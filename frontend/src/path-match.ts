@@ -4,9 +4,9 @@
  * and to the walls, so the newest point that fits wins, not the nearest one overall: an older lane or
  * the room's edge can be a few centimetres closer than the stretch the robot is really on.
  */
-export function nearestOnPath(path: number[], x: number, y: number): number {
+export function nearestOnPath(path: number[], x: number, y: number, window = 1500): number {
   const n = path.length / 2;
-  const stop = Math.max(0, n - 1500);
+  const stop = Math.max(0, n - window);
   let best = -1;
   let bestD = Infinity;
   for (let i = n - 1; i >= stop; i--) {
@@ -19,7 +19,7 @@ export function nearestOnPath(path: number[], x: number, y: number): number {
     // close to it a moment ago and moving away again (going back in time): that's where it was
     if (bestD <= 25 && d > bestD + 50) return best;
   }
-  return bestD < 80 ? best : -1;
+  return bestD < 35 ? best : -1;
 }
 
 /** Length of a route in cm, starting from (x, y). */
@@ -40,5 +40,5 @@ export function plausibleRoute(x: number, y: number, pts: [number, number][]): b
   if (!pts.length) return true;
   const [tx, ty] = pts[pts.length - 1];
   const straight = Math.hypot(tx - x, ty - y);
-  return routeLength(x, y, pts) <= straight * 3 + 400;
+  return routeLength(x, y, pts) <= straight * 2 + 150;
 }

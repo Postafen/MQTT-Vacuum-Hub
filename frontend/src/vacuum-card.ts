@@ -148,7 +148,7 @@ export class MqttVacuumCard extends LitElement {
   // when the real robot stopped. The path is drawn up to where the robot is shown.
 
   private _pose: Pose | null = null; // what's drawn now
-  private _samples: { t: number; pose: Pose; route: [number, number][] }[] = []; // positions as they arrived, with the way there
+  private _samples: { t: number; pose: Pose; route: [number, number][]; onPath: boolean }[] = []; // positions as they arrived, with the way there
   private _pathLen = 0; // length of the path at the last update
   private _mapVersion = 0; // counts map updates, so the line behind is redrawn when the path changes
   private _cutKey = ""; // what the line behind was last drawn for
@@ -167,6 +167,7 @@ export class MqttVacuumCard extends LitElement {
     return { x: e.points[0], y: e.points[1], angle: e.angle ?? 0 };
   }
 
+  private _growth: number[] = []; // how many points the path grew by in each of the last map updates
   private _pathKey = -1;
   private _pathCache: number[] = [];
 
@@ -185,8 +186,17 @@ export class MqttVacuumCard extends LitElement {
     return this._config?.animations === false || window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   }
 
+  /**
+   * Where on its path the robot was, looking only at the newest points: the ones added in the last
+   * few map updates. Older parts of the path can pass right by the robot (it drives over spots it
+   * already cleaned, or goes home without adding to the path), and matching those would cut the line
+   * behind it short or send it racing along old parts. -1: not on the newest part.
+   */
   private _nearestOnPath(path: number[], x: number, y: number): number {
-    return nearestOnPath(path, x, y);
+    // the path stopped growing: it's driving without adding to it (on its way home, say)
+    if (this._growth.length && this._growth[this._growth.length - 1] === 0) return -1;
+    const window = this._growth.reduce((a, b) => a + b, 0) + 30;
+    return nearestOnPath(path, x, y, window);
   }
 
   /** Show the robot where it is now, with its whole path, and forget the history. */
@@ -195,7 +205,8 @@ export class MqttVacuumCard extends LitElement {
     this._pose = target;
     this._arrived = performance.now();
     this._pathLen = path.length;
-    this._samples = target ? [{ t: this._arrived, pose: target, route: [] }] : [];
+    this._growth = [];
+    this._samples = target ? [{ t: this._arrived, pose: target, route: [], onPath: false }] : [];
     this._cutKey = "";
     this._setTrail(path, path.length / 2 - 1, `snap:${this._mapVersion}`);
     this._tail = [];
@@ -215,6 +226,7 @@ export class MqttVacuumCard extends LitElement {
     const path = this._pathPoints();
     const last = this._samples[this._samples.length - 1];
     const shrunk = path.length < this._pathLen * 0.5; // a new run started, the path was cleared
+    this._growth = [...this._growth.slice(-3), Math.max(0, (path.length - this._pathLen) / 2)];
     this._pathLen = path.length;
     if (
       !target ||
@@ -238,14 +250,18 @@ export class MqttVacuumCard extends LitElement {
     if (k >= 0) for (let j = k + 1; j < path.length / 2; j++) route.push([path[2 * j], path[2 * j + 1]]);
     route.push([target.x, target.y]);
     // a wrong match would send it racing along old parts of the path: go straight there instead
-    if (!plausibleRoute(last.pose.x, last.pose.y, route)) route.splice(0, route.length - 1);
+    let onPath = k >= 0;
+    if (!plausibleRoute(last.pose.x, last.pose.y, route)) {
+      route.splice(0, route.length - 1);
+      onPath = false;
+    }
     this._gaps = [...this._gaps.slice(-5), now - this._arrived];
     this._arrived = now;
     // Even out the timing: updates arrive a little unevenly, which would make the robot rush and
     // crawl. Space them by the usual gap instead, staying close to when they really arrived.
     const avg = this._gaps.reduce((x, y) => x + y, 0) / this._gaps.length;
     const t = Math.max(now - avg * 0.5, Math.min(now + avg * 0.5, last.t + avg));
-    this._samples = [...this._samples.slice(-8), { t, pose: target, route }];
+    this._samples = [...this._samples.slice(-8), { t, pose: target, route, onPath }];
     this._cutKey = "";
     if (!this._raf) {
       this._lastFrame = 0;
@@ -293,7 +309,8 @@ export class MqttVacuumCard extends LitElement {
       pose = { x, y, angle: b.pose.angle };
       // the line behind: the current path up to where this stretch starts, found by position
       this._setTrail(path, this._nearestOnPath(path, a.pose.x, a.pose.y), `${this._mapVersion}:${i}:${a.t}`);
-      this._tail = [...pts.slice(0, j), [x, y]];
+      // the bit of line from there up to the robot, only where it really drove along its path
+      this._tail = b.onPath ? [...pts.slice(0, j), [x, y]] : [];
     }
     // face the way it's moving, turning smoothly; when standing, the reported heading
     const prev = this._pose ?? pose;
@@ -317,7 +334,8 @@ export class MqttVacuumCard extends LitElement {
     const none = { glow: [], sparkle: [], bubble: [] };
     const s = this._state;
     if (!s || !this._map || this._config?.animations === false) return none;
-    const busy = ["cleaning", "paused", "returning", "moving"].includes(s.status ?? "");
+    // only while it cleans (or has paused cleaning): not on the way home, when the job is done
+    const busy = ["cleaning", "paused"].includes(s.status ?? "");
     let glow: string[] = [];
     if (busy) {
       glow = this._map.layers.filter((l) => l.type === "segment" && l.active && l.segmentId != null).map((l) => String(l.segmentId));
