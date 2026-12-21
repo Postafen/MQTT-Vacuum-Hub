@@ -3,6 +3,7 @@
 from datetime import date
 
 from custom_components.mqtt_vacuum_hub.schedule import (
+    plan_parts,
     DEFAULT_MESSAGES,
     rooms_text,
     task_text,
@@ -24,9 +25,10 @@ MON = date(2026, 12, 14)  # a Monday
 
 
 def plan(**kw):
+    """A plan for one robot, as the scheduler runs it: with plain room ids."""
     p = normalize_plan({"robot": "r1", **kw})
     p["id"] = kw.get("id", p["id"])
-    return p
+    return plan_parts(p)[0]
 
 
 def test_every_n_days_from_start():

@@ -1,0 +1,146 @@
+"""One plan, several robots: each cleans its own rooms, and you get one message."""
+
+import json
+
+import pytest
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_mqtt_message,
+    async_mock_service,
+)
+
+from homeassistant.core import HomeAssistant
+
+from custom_components.mqtt_vacuum_hub.const import DOMAIN, SCHEDULER
+
+from .conftest import map_payload
+
+pytestmark = pytest.mark.usefixtures("auto_enable_custom_integrations")
+
+DOWN, UP = "valetudo/Down", "valetudo/Up"
+THURSDAY = "2026-12-17"
+
+
+async def add_robot(hass, ident, title):
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title=title,
+        unique_id=f"valetudo/{ident}",
+        data={"prefix": "valetudo", "identifier": ident, "host": None},
+        options={"areas": {}, "known_segments": ["16", "17"]},
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry
+
+
+def msg(hass, base, topic, payload):
+    async_fire_mqtt_message(hass, f"{base}/{topic}", payload)
+
+
+@pytest.fixture
+async def two(hass: HomeAssistant, mqtt_mock, freezer):
+    freezer.move_to(f"{THURSDAY} 08:00:00-08:00")
+    down = await add_robot(hass, "Down", "Downstairs robot")
+    up = await add_robot(hass, "Up", "Upstairs robot")
+    for base, names in ((DOWN, {"16": "Kitchen", "17": "Hall"}), (UP, {"16": "Bedroom", "17": "Office"})):
+        msg(hass, base, "StatusStateAttribute/status", "docked")
+        msg(hass, base, "MapData/segments", json.dumps(names))
+        msg(hass, base, "MapData/map-data", map_payload())
+    # Downstairs can mop; Upstairs is a vacuum only
+    msg(hass, DOWN, "$nodes", "StatusStateAttribute,MapData,BasicControlCapability,MapSegmentationCapability,OperationModeControlCapability")
+    msg(hass, DOWN, "OperationModeControlCapability/preset/$format", "vacuum,mop,vacuum_and_mop")
+    msg(hass, DOWN, "OperationModeControlCapability/preset", "vacuum")
+    msg(hass, UP, "$nodes", "StatusStateAttribute,MapData,BasicControlCapability,MapSegmentationCapability")
+    await hass.async_block_till_done()
+    calls = async_mock_service(hass, "notify", "phone")
+    return hass.data[SCHEDULER], down, up, calls
+
+
+def plan_for(down, up, **kw):
+    plan = {
+        "name": "Whole home",
+        "robots": [down.entry_id, up.entry_id],
+        "rooms": [],
+        "repeat": {"type": "weekly", "days": [3]},
+        "mode": {"operation_mode": "vacuum_and_mop"},
+        "window": {"start": "09:00", "end": "17:00"},
+        "presence": {"only_when_away": False},
+        "notify": {
+            "start": {"enabled": True, "message": "{robot} started to {task} {rooms}.", "to": ["notify.phone"]},
+            "end": {"enabled": True, "message": "{robot} finished {rooms}.", "to": ["notify.phone"]},
+        },
+    }
+    plan.update(kw)
+    return plan
+
+
+def sent(mqtt_mock, base):
+    return [(c.args[0][len(base) + 1 :], c.args[1]) for c in mqtt_mock.async_publish.call_args_list if c.args[0].startswith(base + "/")]
+
+
+async def tick(hass, scheduler, freezer, when):
+    freezer.move_to(f"{THURSDAY} {when}:00-08:00")
+    await scheduler._async_tick()
+    await hass.async_block_till_done()
+
+
+async def test_both_robots_clean_their_own_home_with_one_message(hass, two, freezer, mqtt_mock):
+    scheduler, down, up, calls = two
+    plan = await scheduler.async_save_plan(plan_for(down, up))
+    mqtt_mock.async_publish.reset_mock()
+    await tick(hass, scheduler, freezer, "09:30")
+
+    # Downstairs vacuums and mops its rooms; Upstairs can't mop, so it vacuums its own
+    d = dict(sent(mqtt_mock, DOWN))
+    u = dict(sent(mqtt_mock, UP))
+    assert json.loads(d["MapSegmentationCapability/clean/set"])["segment_ids"] == ["16", "17"]
+    assert d["OperationModeControlCapability/preset/set"] == "vacuum_and_mop"
+    assert json.loads(u["MapSegmentationCapability/clean/set"])["segment_ids"] == ["16", "17"]
+    assert "OperationModeControlCapability/preset/set" not in u
+    assert [c.data["message"] for c in calls] == [
+        "Downstairs robot and Upstairs robot started to vacuum and mop the whole home."
+    ]
+
+    for base in (DOWN, UP):
+        msg(hass, base, "StatusStateAttribute/status", "cleaning")
+    await hass.async_block_till_done()
+    msg(hass, DOWN, "StatusStateAttribute/status", "docked")
+    await hass.async_block_till_done()
+    await tick(hass, scheduler, freezer, "10:30")
+    assert len(calls) == 1  # Upstairs is still cleaning: no finished message yet
+    msg(hass, UP, "StatusStateAttribute/status", "docked")
+    await hass.async_block_till_done()
+    await tick(hass, scheduler, freezer, "11:00")
+    assert len(calls) == 2
+    assert calls[1].data["message"] == (
+        "Downstairs robot and Upstairs robot finished the whole home. Upstairs robot: vacuumed only, can't mop."
+    )
+    day = next(x for x in scheduler.snapshot()["calendar"] if x["date"] == THURSDAY)
+    assert day["items"] == [{"plan": plan["id"], "status": "partial", "detail": "Vacuumed only, can't mop"}]
+
+
+async def test_rooms_go_to_the_robot_they_belong_to(hass, two, freezer, mqtt_mock):
+    scheduler, down, up, calls = two
+    # just the Kitchen: Downstairs cleans it, Upstairs has nothing to do
+    plan = await scheduler.async_save_plan(plan_for(down, up, rooms=[f"{down.entry_id}/16"], mode={"operation_mode": "vacuum"}))
+    mqtt_mock.async_publish.reset_mock()
+    await tick(hass, scheduler, freezer, "09:30")
+    assert json.loads(dict(sent(mqtt_mock, DOWN))["MapSegmentationCapability/clean/set"])["segment_ids"] == ["16"]
+    assert sent(mqtt_mock, UP) == []
+    assert calls[0].data["message"] == "Downstairs robot started to vacuum the Kitchen."
+    assert list(scheduler.data["runs"]) == [f"{plan['id']}@{down.entry_id}"]
+
+
+async def test_mop_only_plan_skips_the_robot_that_cant_mop(hass, two, freezer, mqtt_mock):
+    scheduler, down, up, calls = two
+    plan = await scheduler.async_save_plan(plan_for(down, up, mode={"operation_mode": "mop"}, notify={}))
+    mqtt_mock.async_publish.reset_mock()
+    await tick(hass, scheduler, freezer, "09:30")
+    assert sent(mqtt_mock, DOWN) and sent(mqtt_mock, UP) == []
+    runs = scheduler._part_runs(plan["id"])
+    assert runs[f"{plan['id']}@{up.entry_id}"]["detail"] == "Upstairs robot can't mop"
+    day = next(x for x in scheduler.snapshot()["calendar"] if x["date"] == THURSDAY)
+    assert day["items"][0]["status"] == "running"
+    assert "can't mop" in day["items"][0]["detail"]

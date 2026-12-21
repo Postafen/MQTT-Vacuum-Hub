@@ -70,9 +70,10 @@ def new_plan(robot: str, name: str = "New plan") -> dict[str, Any]:
         "id": uuid.uuid4().hex[:10],
         "name": name,
         "enabled": True,
-        "robot": robot,
+        "robot": robot,  # the first robot, kept for older cards
+        "robots": [robot] if robot else [],
         "repeat": {"type": "interval", "every": 3, "start": None, "from_last_run": True, "days": []},
-        "rooms": [],  # empty = whole home
+        "rooms": [],  # "robot/segment" ids; empty = each robot's whole home
         "mode": {"operation_mode": None, "fan_speed": None, "water_usage": None, "iterations": 1},
         "window": {"start": "09:00", "end": "18:00"},
         # people: who must be away; empty means everyone in Home Assistant, now and later
@@ -95,7 +96,8 @@ def new_plan(robot: str, name: str = "New plan") -> dict[str, Any]:
 
 def normalize_plan(plan: dict[str, Any]) -> dict[str, Any]:
     """Fill in missing keys and clamp values, so stored and saved plans are always complete."""
-    base = new_plan(plan.get("robot", ""))
+    robots = [str(r) for r in plan.get("robots") or ([plan["robot"]] if plan.get("robot") else [])]
+    base = new_plan(robots[0] if robots else "")
     out = {**base, **{k: v for k, v in plan.items() if k in base}}
     for key in ("repeat", "mode", "window", "presence"):
         out[key] = {**base[key], **(plan.get(key) or {})}
@@ -116,7 +118,18 @@ def normalize_plan(plan: dict[str, Any]) -> dict[str, Any]:
         out["presence"]["on_return"] = "resume"
     if out["presence"]["if_never_empty"] not in IF_NEVER_EMPTY:
         out["presence"]["if_never_empty"] = "tomorrow"
-    out["rooms"] = [str(r) for r in out.get("rooms") or []]
+    out["robots"] = list(dict.fromkeys(robots))
+    out["robot"] = out["robots"][0] if out["robots"] else ""
+    # rooms belong to a robot ("robot/segment"): two robots can use the same segment numbers.
+    # Plans from before multiple robots have plain segment ids, which belong to their one robot.
+    rooms = []
+    for r in out.get("rooms") or []:
+        r = str(r)
+        if "/" not in r and out["robot"]:
+            r = f"{out['robot']}/{r}"
+        if r.split("/", 1)[0] in out["robots"] and r not in rooms:
+            rooms.append(r)
+    out["rooms"] = rooms
     # older plans had a vacuum-only version of the overlap rule; plans saved before a setting
     # existed keep it off, only brand new plans get the new defaults
     if "skip_overlap" not in plan:
@@ -126,6 +139,55 @@ def normalize_plan(plan: dict[str, Any]) -> dict[str, Any]:
     out["skip_overlap"] = bool(out.get("skip_overlap"))
     out["skip_dates"] = sorted({d for d in (out.get("skip_dates") or []) if parse_day(str(d))})
     out["name"] = str(out.get("name") or "Plan")[:60]
+    return out
+
+
+def plan_parts(plan: dict[str, Any]) -> list[dict[str, Any]]:
+    """One part per robot, each a plan of its own for that robot with plain segment ids.
+
+    The scheduler runs the parts; the card shows the plan. A single-robot plan's part
+    keeps the plan's id, so its history and runs stay where they were.
+    """
+    robots = plan.get("robots") or ([plan["robot"]] if plan.get("robot") else [])
+    multi = len(robots) > 1
+    parts = []
+    for robot in robots:
+        segs = [r.split("/", 1)[1] for r in plan["rooms"] if r.split("/", 1)[0] == robot]
+        if plan["rooms"] and not segs:
+            continue  # none of the picked rooms are this robot's
+        parts.append(
+            {**plan, "id": f"{plan['id']}@{robot}" if multi else plan["id"], "parent": plan["id"], "robot": robot, "rooms": segs}
+        )
+    return parts
+
+
+def parent_id(part_id: str) -> str:
+    return part_id.split("@", 1)[0]
+
+
+# when a plan's robots disagree on a day, the calendar shows the most telling state
+_SHOWN_FIRST = (RUNNING, PAUSED, WAITING, ERROR, MISSED, PARTIAL, MOVED, STOPPED, PLANNED, DONE, SKIPPED, OFF)
+
+
+def merge_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Calendar items of a plan's parts on one day, as one item per plan."""
+    by_plan: dict[str, list[dict[str, Any]]] = {}
+    for it in items:
+        by_plan.setdefault(parent_id(it["plan"]), []).append(it)
+    out = []
+    for pid, its in by_plan.items():
+        best = min(its, key=lambda i: _SHOWN_FIRST.index(i["status"]) if i["status"] in _SHOWN_FIRST else 99)
+        status = best["status"]
+        # a robot that couldn't do its share (no mop, rooms missed) makes the day "partly done"
+        if status == DONE and any(i.get("note") or i["status"] in (PARTIAL, MISSED, ERROR) for i in its):
+            status = PARTIAL
+        notes = [i.get("detail") for i in its if i.get("detail") and (i is best or i.get("note") or i["status"] != best["status"])]
+        item = {"plan": pid, "status": status, "detail": "; ".join(dict.fromkeys(notes))}
+        if all(i.get("by_you") for i in its):
+            item["by_you"] = True
+        elif "by_you" in item:
+            item.pop("by_you")
+        out.append(item)
     return out
 
 
@@ -268,13 +330,17 @@ def calendar(
     for entry in history:
         d = parse_day(entry.get("date"))
         if d and start <= d < today:
-            by_day[d].append({"plan": entry["plan"], "status": entry["result"], "detail": entry.get("detail") or ""})
+            by_day[d].append(
+                {"plan": entry["plan"], "status": entry["result"], "detail": entry.get("detail") or "", "note": bool(entry.get("note"))}
+            )
 
     enabled = [p for p in plans if p.get("enabled")]
     for plan in plans:
         run = today_runs.get(plan["id"])
         if run:
-            by_day[today].append({"plan": plan["id"], "status": run["state"], "detail": run.get("detail") or ""})
+            by_day[today].append(
+                {"plan": plan["id"], "status": run["state"], "detail": run.get("detail") or "", "note": bool(run.get("note"))}
+            )
 
     # future (and today, if nothing has happened yet)
     expected: dict[date, list[dict[str, Any]]] = {}

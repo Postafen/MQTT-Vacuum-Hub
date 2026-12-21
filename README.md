@@ -13,6 +13,7 @@ A Home Assistant integration and dashboard cards for robot vacuums running [Vale
 - **Drive by hand with a joystick**, with a live view from any Home Assistant camera if you pick one (needs the robot's address, and a robot that supports manual control).
 
 - **Schedule card**: cleaning plans for one or more vacuums in a Monday-first calendar, with done, skipped, moved and missed runs marked.
+- **Several robots in one plan**, for homes on more than one floor: each robot cleans its own rooms (or its whole home), and you get one reminder, one start and one finished message. A robot that can't mop vacuums only, or sits out a mop-only plan, and the calendar notes it.
 - **Every N days or on weekdays**: "every 3 days whatever the weekday", "mop the kitchen on Fridays", "Monday and Thursday".
 - **Only when nobody is home**, with a choice of what happens when someone comes back, and what to do if the house never empties.
 - **No double cleaning**: a vacuum-only plan can skip rooms that a vacuum and mop plan cleans the same day.

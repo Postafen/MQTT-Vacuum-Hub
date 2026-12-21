@@ -29,6 +29,15 @@ const ON_RETURN: [string, string, string][] = [
   ["ignore", "Keep cleaning", "People at home only matter for starting."],
 ];
 
+// what the modes are called here: spelled out, so each button says exactly what happens
+const MODE_LABEL: Record<string, string> = {
+  vacuum: "Vacuum",
+  mop: "Mop",
+  vacuum_and_mop: "Vacuum and mop",
+  vacuum_then_mop: "Vacuum, then mop",
+};
+const modeLabel = (m: string) => MODE_LABEL[m] ?? presetLabel(m);
+
 // how the modes are listed: simplest first, the two-pass one last
 const MODE_ORDER = ["vacuum", "mop", "vacuum_and_mop", "vacuum_then_mop"];
 const byModeOrder = (a: string, b: string) =>
@@ -188,7 +197,7 @@ export class MqttScheduleCard extends LitElement {
 
   private get _plans(): PlanView[] {
     const ids = new Set(this._robots.map((r) => r.entry_id));
-    return (this._data?.plans ?? []).filter((p) => ids.has(p.robot));
+    return (this._data?.plans ?? []).filter((p) => this._robotsOf(p).some((r) => ids.has(r)));
   }
 
   private _color(planId: string): string {
@@ -200,11 +209,20 @@ export class MqttScheduleCard extends LitElement {
     return this._data?.robots.find((r) => r.entry_id === id);
   }
 
+  private _robotsOf(plan: Plan): string[] {
+    return plan.robots?.length ? plan.robots : plan.robot ? [plan.robot] : [];
+  }
+
+  /** A room's name; rooms are "robot/segment", as two robots can use the same numbers. */
+  private _roomName(id: string): string {
+    const [robot, seg] = id.includes("/") ? id.split("/", 2) : ["", id];
+    return this._robot(robot)?.rooms[seg] ?? `Room ${seg}`;
+  }
+
   private _roomNames(plan: Plan, rooms?: string[] | null): string {
-    const robot = this._robot(plan.robot);
     const list = rooms ?? plan.rooms;
     if (!list.length) return "Whole home";
-    return list.map((r) => robot?.rooms[r] ?? `Room ${r}`).join(", ");
+    return list.map((r) => this._roomName(r.includes("/") ? r : `${plan.robot}/${r}`)).join(", ");
   }
 
   private _rule(plan: Plan): string {
@@ -212,7 +230,7 @@ export class MqttScheduleCard extends LitElement {
     const r = plan.repeat;
     if (r.type === "interval") parts.push(r.every === 1 ? "Every day" : `Every ${r.every} days`);
     else parts.push(r.days.length === 7 ? "Every day" : r.days.map((d) => WD[d]).join(", "));
-    if (plan.mode.operation_mode) parts.push(presetLabel(plan.mode.operation_mode));
+    if (plan.mode.operation_mode) parts.push(modeLabel(plan.mode.operation_mode));
     parts.push(this._roomNames(plan));
     if (plan.presence.only_when_away) parts.push("when nobody's home");
     return parts.filter(Boolean).join(" · ");
@@ -348,7 +366,7 @@ export class MqttScheduleCard extends LitElement {
         <ha-icon icon="mdi:robot-vacuum"></ha-icon>
         <div class="grow">
           <div class="banner-title">Cleaning now: ${running.name}</div>
-          <div class="banner-sub">${this._robot(running.robot)?.name} · ${this._roomNames(running, running.today?.rooms ?? null)}</div>
+          <div class="banner-sub">${this._robotNames(running)} · ${this._roomNames(running, running.today?.rooms ?? null)}</div>
         </div>
       </div>`;
     }
@@ -372,7 +390,7 @@ export class MqttScheduleCard extends LitElement {
   private _visible(item: DayItem): boolean {
     const plan = this._plans.find((p) => p.id === item.plan);
     if (!plan) return false;
-    return this._filter === "all" || plan.robot === this._filter;
+    return this._filter === "all" || this._robotsOf(plan).includes(this._filter);
   }
 
   private _renderMark(item: DayItem) {
@@ -397,6 +415,8 @@ export class MqttScheduleCard extends LitElement {
     const day = this._day ?? d.today;
     const sel = d.calendar.find((c) => c.date === day);
     const items = (sel?.items ?? []).filter((i) => this._visible(i));
+    // as tall as the busiest day, so the box doesn't change size as you tap between days
+    const rows = Math.max(1, ...d.calendar.map((c) => c.items.filter((i) => this._visible(i)).length));
     return html`
       <div class="cal ${d.auto ? "" : "dim"}">
         <div class="grid">
@@ -423,7 +443,7 @@ export class MqttScheduleCard extends LitElement {
           <span><ha-icon class="mark-icon" icon="mdi:arrow-right"></ha-icon>Moved</span>
           <span><ha-icon class="mark-icon" icon="mdi:alert" style="color:var(--warning-color, #ffa600)"></ha-icon>Missed</span>
         </div>
-        <div class="dayinfo">
+        <div class="dayinfo" style="--rows:${rows}">
           <div class="dayinfo-title">${dayName(day, d.today)}</div>
           ${items.length
             ? items.map((it) => {
@@ -435,7 +455,7 @@ export class MqttScheduleCard extends LitElement {
                   <span class="dot solid" style="background:${this._color(it.plan)};border-color:${this._color(it.plan)}"></span>
                   <span class="grow">
                     <span class="item-name">${plan.name}</span>
-                    ${this._robotTag(plan.robot)}
+                    ${this._robotTag(plan)}
                   </span>
                   <span class="st ${bad ? "bad" : it.status === "done" ? "ok" : ""}" title=${it.detail ?? ""}
                     >${STATUS[it.status] ?? it.status}${it.detail && it.status !== "done" && !byYou ? html`<br /><small>${it.detail}</small>` : nothing}</span
@@ -459,7 +479,7 @@ export class MqttScheduleCard extends LitElement {
   }
 
   private _renderPlans() {
-    const plans = this._plans.filter((p) => this._filter === "all" || p.robot === this._filter);
+    const plans = this._plans.filter((p) => this._filter === "all" || this._robotsOf(p).includes(this._filter));
     if (!plans.length)
       return html`<button class="empty" @click=${() => this._newPlan()}>
         <ha-icon icon="mdi:calendar-plus"></ha-icon>
@@ -473,7 +493,7 @@ export class MqttScheduleCard extends LitElement {
             <button class="plan-main" @click=${() => this._edit(p)} aria-label="Edit ${p.name}">
               <div class="plan-name">${p.name}</div>
               <div class="plan-rule">${this._rule(p)}</div>
-              ${this._robotTag(p.robot)}
+              ${this._robotTag(p)}
             </button>
             <ha-switch
               aria-label="${p.name} on"
@@ -498,10 +518,15 @@ export class MqttScheduleCard extends LitElement {
 
   // ------------------------------------------------------------ actions
 
-  private _robotTag(robotId: string) {
-    const r = this._robot(robotId);
-    if (!r) return nothing;
-    return html`<span class="robot-tag"><ha-icon icon="mdi:robot-vacuum"></ha-icon>${r.name}</span>`;
+  private _robotNames(plan: Plan): string {
+    const names = this._robotsOf(plan).map((r) => this._robot(r)?.name).filter(Boolean) as string[];
+    return names.length < 2 ? names[0] ?? "" : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  }
+
+  private _robotTag(plan: Plan) {
+    const names = this._robotNames(plan);
+    if (!names) return nothing;
+    return html`<span class="robot-tag"><ha-icon icon="mdi:robot-vacuum"></ha-icon>${names}</span>`;
   }
 
   private async _skipDay(planId: string, date: string, skip: boolean) {
@@ -526,6 +551,7 @@ export class MqttScheduleCard extends LitElement {
     const robot = this._filter !== "all" ? this._filter : this._robots[0]?.entry_id;
     const plan = clone(this._data.new_plan);
     plan.robot = robot ?? plan.robot;
+    plan.robots = plan.robot ? [plan.robot] : [];
     plan.repeat.start = this._data.today;
     const modes = this._robot(plan.robot)?.modes ?? [];
     if (modes.includes("vacuum")) plan.mode.operation_mode = "vacuum";
@@ -598,7 +624,8 @@ export class MqttScheduleCard extends LitElement {
     out.mode = { ...base.mode, ...p.mode };
     out.window = { ...base.window, ...p.window };
     out.presence = { ...base.presence, ...p.presence };
-    out.rooms = p.rooms ?? [];
+    out.robots = p.robots?.length ? [...p.robots] : p.robot ? [p.robot] : [];
+    out.rooms = (p.rooms ?? []).map((r) => (r.includes("/") ? r : `${out.robots[0]}/${r}`));
     out.notify = { ...base.notify, ...p.notify };
     for (const k of Object.keys(base.notify) as (keyof Plan["notify"])[])
       out.notify[k] = { ...base.notify[k], ...p.notify?.[k], to: p.notify?.[k]?.to ?? [] };
@@ -653,7 +680,7 @@ export class MqttScheduleCard extends LitElement {
     return html`<label class="field">
       <span>${label}</span>
       <select @change=${(e: Event) => pick((e.target as HTMLSelectElement).value || null)}>
-        <option value="" ?selected=${!value}>As set on robot</option>
+        <option value="" ?selected=${!value}>Default</option>
         ${options.map((o) => html`<option value=${o} ?selected=${o === value}>${fmt(o)}</option>`)}
       </select>
     </label>`;
@@ -679,9 +706,23 @@ export class MqttScheduleCard extends LitElement {
 
   private _renderEditor(): TemplateResult {
     const p = this._draft!;
-    const robot = this._robot(p.robot);
     const robots = this._robots;
-    const rooms = Object.entries(robot?.rooms ?? {}).sort((a, b) => a[1].localeCompare(b[1]));
+    const picked = robots.filter((r) => p.robots.includes(r.entry_id));
+    const union = (f: (r: ScheduleRobot) => string[]) => [...new Set(picked.flatMap(f))];
+    const modes = union((r) => r.modes).sort(byModeOrder);
+    const fans = union((r) => r.fan_speeds);
+    const water = union((r) => r.water);
+    const mops = (r: ScheduleRobot) => r.modes.some((m) => m.includes("mop")) || (!r.modes.length && r.water.length > 0);
+    const noMop = picked.filter((r) => !mops(r)).map((r) => r.name);
+    const wantsMop = (p.mode.operation_mode ?? "").includes("mop");
+    const toggleRobot = (id: string) =>
+      this._set((x) => {
+        const on = x.robots.includes(id);
+        if (on && x.robots.length === 1) return; // a plan needs a robot
+        x.robots = on ? x.robots.filter((r) => r !== id) : [...x.robots, id];
+        x.robot = x.robots[0];
+        x.rooms = x.rooms.filter((r) => x.robots.includes(r.split("/")[0]));
+      });
     const services = Object.keys(this.hass!.services?.notify ?? {})
       .filter((s) => s !== "send_message")
       .map((s) => `notify.${s}`)
@@ -701,19 +742,19 @@ export class MqttScheduleCard extends LitElement {
         <span>Name</span>
         <input .value=${p.name} placeholder="For example: Kitchen, mop" @input=${(e: Event) => this._set((x) => (x.name = (e.target as HTMLInputElement).value))} />
       </label>
-      ${robots.length > 1 || !robot
-        ? html`<label class="field">
-            <span>Vacuum</span>
-            <select
-              @change=${(e: Event) =>
-                this._set((x) => {
-                  x.robot = (e.target as HTMLSelectElement).value;
-                  x.rooms = [];
-                })}
-            >
-              ${robots.map((r) => html`<option value=${r.entry_id} ?selected=${r.entry_id === p.robot}>${r.name}</option>`)}
-            </select>
-          </label>`
+      ${robots.length > 1
+        ? html`<section>
+            <h2>Vacuums</h2>
+            <div class="chips">
+              ${robots.map((r) => {
+                const on = p.robots.includes(r.entry_id);
+                return html`<button class="chip ${on ? "on" : ""}" aria-pressed=${on} @click=${() => toggleRobot(r.entry_id)}>
+                  <ha-icon icon="mdi:robot-vacuum"></ha-icon>${r.name}
+                </button>`;
+              })}
+            </div>
+            ${p.robots.length > 1 ? html`<p class="hint">Each cleans its own rooms. You get one message for all of them.</p>` : nothing}
+          </section>`
         : nothing}
 
       <section>
@@ -766,28 +807,45 @@ export class MqttScheduleCard extends LitElement {
           <button class="chip ${p.rooms.length ? "" : "on"}" aria-pressed=${!p.rooms.length} @click=${() => this._set((x) => (x.rooms = []))}>
             Whole home
           </button>
-          ${rooms.map(([id, name]) => {
-            const i = p.rooms.indexOf(id);
-            return html`<button
-              class="chip ${i >= 0 ? "on" : ""}"
-              aria-pressed=${i >= 0}
-              @click=${() => this._set((x) => (x.rooms = i >= 0 ? x.rooms.filter((r) => r !== id) : [...x.rooms, id]))}
-            >
-              ${i >= 0 && p.rooms.length > 1 ? html`<span class="order">${i + 1}</span>` : nothing}${name}
-            </button>`;
-          })}
         </div>
+        ${picked.map((robot) => {
+          const rooms = Object.entries(robot.rooms).sort((a, b) => a[1].localeCompare(b[1]));
+          return html`${picked.length > 1 ? html`<div class="sub-title">${robot.name}</div>` : nothing}
+            <div class="chips">
+              ${rooms.map(([seg, name]) => {
+                const id = `${robot.entry_id}/${seg}`;
+                const i = p.rooms.indexOf(id);
+                return html`<button
+                  class="chip ${i >= 0 ? "on" : ""}"
+                  aria-pressed=${i >= 0}
+                  @click=${() => this._set((x) => (x.rooms = i >= 0 ? x.rooms.filter((r) => r !== id) : [...x.rooms, id]))}
+                >
+                  ${i >= 0 && p.rooms.length > 1 ? html`<span class="order">${i + 1}</span>` : nothing}${name}
+                </button>`;
+              })}
+            </div>`;
+        })}
+        ${!p.rooms.length && picked.length > 1 ? html`<p class="hint">Each robot cleans all of its own rooms.</p>` : nothing}
         ${p.rooms.length > 1 ? html`<p class="hint">Cleaned in the order you picked them.</p>` : nothing}
       </section>
 
       <section>
         <h2>How</h2>
-        ${robot?.modes.length
-          ? this._seg(
-              [...robot.modes].sort(byModeOrder).map((m) => [m, presetLabel(m)] as [string, string]),
-              p.mode.operation_mode,
-              (v) => this._set((x) => (x.mode.operation_mode = v)),
-            )
+        ${modes.length
+          ? html`<div class="seg modes">
+              ${modes.map((m) => {
+                const on = m === p.mode.operation_mode;
+                return html`<button class=${on ? "on" : ""} aria-pressed=${on} @click=${() => this._set((x) => (x.mode.operation_mode = m))}>
+                  ${modeLabel(m)}
+                </button>`;
+              })}
+            </div>`
+          : nothing}
+        ${wantsMop && noMop.length
+          ? html`<p class="hint">
+              ${noMop.join(" and ")} can't mop, so
+              ${p.mode.operation_mode === "mop" ? "it sits this one out" : "it vacuums only"}. The calendar notes it.
+            </p>`
           : nothing}
         ${this._switchRow(
           "Skip rooms another plan already cleans that day",
@@ -796,11 +854,11 @@ export class MqttScheduleCard extends LitElement {
           "When the other plan does at least the same, like a whole-home mop on the day of a kitchen mop",
         )}
         <div class="three">
-          ${robot?.fan_speeds.length
-            ? this._select("Suction", p.mode.fan_speed, robot.fan_speeds, (v) => this._set((x) => (x.mode.fan_speed = v)))
+          ${fans.length
+            ? this._select("Suction", p.mode.fan_speed, fans, (v) => this._set((x) => (x.mode.fan_speed = v)))
             : nothing}
-          ${robot?.water.length && p.mode.operation_mode !== "vacuum"
-            ? this._select("Water", p.mode.water_usage, robot.water, (v) => this._set((x) => (x.mode.water_usage = v)))
+          ${water.length && p.mode.operation_mode !== "vacuum"
+            ? this._select("Water", p.mode.water_usage, water, (v) => this._set((x) => (x.mode.water_usage = v)))
             : nothing}
           <label class="field">
             <span>Passes</span>
@@ -1226,6 +1284,8 @@ export class MqttScheduleCard extends LitElement {
       margin-left: 4px;
     }
     .dayinfo {
+      min-height: calc(28px + var(--rows, 1) * 46px);
+      box-sizing: border-box;
       background: var(--mvh-fill);
       border-radius: 10px;
       padding: 10px 12px;
@@ -1238,6 +1298,7 @@ export class MqttScheduleCard extends LitElement {
       font-weight: 500;
     }
     .item {
+      min-height: 40px;
       display: flex;
       align-items: center;
       gap: 8px;
@@ -1481,6 +1542,20 @@ export class MqttScheduleCard extends LitElement {
     .seg button.on {
       background: var(--primary-color);
       color: var(--mvh-on-primary);
+    }
+    .seg.modes {
+      flex-wrap: nowrap;
+    }
+    .seg.modes button {
+      white-space: normal;
+      line-height: 1.15;
+      min-height: 44px;
+      padding: 4px 6px;
+      font-size: 12px;
+      min-width: 0;
+    }
+    .chip ha-icon {
+      --mdc-icon-size: 15px;
     }
     .every {
       display: flex;

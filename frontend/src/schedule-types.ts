@@ -11,9 +11,10 @@ export interface Plan {
   id: string;
   name: string;
   enabled: boolean;
-  robot: string;
+  robot: string; // the first robot, kept for older versions
+  robots: string[];
   repeat: { type: "interval" | "weekly"; every: number; start: string | null; from_last_run: boolean; days: number[] };
-  rooms: string[];
+  rooms: string[]; // "robot/segment"; empty = each robot's whole home
   mode: { operation_mode: string | null; fan_speed: string | null; water_usage: string | null; iterations: number };
   window: { start: string; end: string };
   presence: { only_when_away: boolean; people?: string[]; on_return: string; if_never_empty: string };

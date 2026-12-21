@@ -33,8 +33,11 @@ from .schedule import (
     format_message,
     is_due,
     new_plan,
+    merge_items,
     next_run_text,
     normalize_plan,
+    parent_id,
+    plan_parts,
     parse_day,
     rooms_text,
     task_text,
@@ -57,6 +60,52 @@ CLEANING = ("cleaning", "moving", "returning")
 READY = ("docked", "idle")
 
 Listener = Callable[[], None]
+
+
+MOP_MODES = ("mop", "vacuum_and_mop", "vacuum_then_mop")
+
+
+def _mode_for(plan: dict, robot: Robot) -> tuple[dict[str, Any], str | None, str | None]:
+    """The plan's mode settings as this robot can do them right now.
+
+    Returns (settings, note, reason to sit out). A robot that can't mop, or whose mop isn't
+    attached, vacuums only when the plan vacuums and mops (the note says so), and sits out
+    a mop-only plan. Settings the robot doesn't have are left out.
+    """
+    summary = robot.state.summary()
+    presets = summary["presets"]
+    mode = {k: v for k, v in plan["mode"].items() if v}
+    caps = {
+        "operation_mode": "OperationModeControlCapability",
+        "fan_speed": "FanSpeedControlCapability",
+        "water_usage": "WaterUsageControlCapability",
+    }
+    for key, cap in caps.items():
+        options = (presets.get(cap) or {}).get("options")
+        if key in mode and (cap not in presets or (options and mode[key] not in options)):
+            mode.pop(key)
+    wanted = plan["mode"].get("operation_mode")
+    if wanted not in MOP_MODES:
+        return mode, None, None
+    op_options = (presets.get(caps["operation_mode"]) or {}).get("options") or []
+    able = any(m in op_options for m in MOP_MODES) if op_options else caps["water_usage"] in presets
+    attached = (summary.get("attachments") or {}).get("mop")
+    if able and attached is not False:
+        return mode, None, None
+    why = "no mop attached" if able else "can't mop"
+    if wanted == "mop":
+        return mode, None, f"{robot.name} {'has ' if able else ''}{why}"
+    mode.pop("water_usage", None)
+    if "vacuum" in op_options:
+        mode["operation_mode"] = "vacuum"
+    else:
+        mode.pop("operation_mode", None)
+    return mode, f"Vacuumed only, {why}", None
+
+
+def _join(names: list[str]) -> str:
+    """"A", "A and B", "A, B and C"."""
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
 
 
 def _with_people(plan: dict[str, Any], shared: list[str]) -> dict[str, Any]:
@@ -208,10 +257,25 @@ class Scheduler:
     def plan(self, plan_id: str) -> dict[str, Any] | None:
         return next((p for p in self.data["plans"] if p["id"] == plan_id), None)
 
+    def _parts(self) -> list[dict[str, Any]]:
+        """Every plan split into one part per robot: what actually runs."""
+        return [part for p in self.data["plans"] for part in plan_parts(p)]
+
+    def _part_runs(self, plan_id: str, day: str | None = None) -> dict[str, dict[str, Any]]:
+        """The runs of a plan's parts, keyed by part id, optionally only on one day."""
+        return {
+            k: r
+            for k, r in self.data["runs"].items()
+            if parent_id(k) == plan_id and (day is None or r.get("date") == day)
+        }
+
     async def async_save_plan(self, plan: dict[str, Any]) -> dict[str, Any]:
-        if not plan.get("robot") or plan["robot"] not in self._robots():
-            raise CommandError("Pick a robot for this plan")
         plan = normalize_plan(plan)
+        plan["robots"] = [r for r in plan["robots"] if r in self._robots()]
+        plan["rooms"] = [r for r in plan["rooms"] if r.split("/", 1)[0] in plan["robots"]]
+        if not plan["robots"]:
+            raise CommandError("Pick a robot for this plan")
+        plan["robot"] = plan["robots"][0]
         if plan["repeat"]["type"] == "interval" and not plan["repeat"].get("start"):
             plan["repeat"]["start"] = dt_util.now().date().isoformat()
         if plan["repeat"]["type"] == "weekly" and not plan["repeat"]["days"]:
@@ -229,7 +293,8 @@ class Scheduler:
     async def async_delete_plan(self, plan_id: str) -> None:
         self.data["plans"] = [p for p in self.data["plans"] if p["id"] != plan_id]
         for key in ("runs", "last_done", "moved", "carry"):
-            self.data[key].pop(plan_id, None)
+            for k in [k for k in self.data[key] if parent_id(k) == plan_id]:
+                self.data[key].pop(k)
         self._changed()
 
     async def async_set_enabled(self, plan_id: str, enabled: bool) -> None:
@@ -240,9 +305,13 @@ class Scheduler:
     async def async_skip_next(self, plan_id: str, skip: bool) -> None:
         if plan := self.plan(plan_id):
             plan["skip_next"] = skip
-            run = self.data["runs"].get(plan_id)
-            if skip and run and run["date"] == dt_util.now().date().isoformat() and run["state"] in (WAITING, PAUSED):
-                self._finish(plan, run, SKIPPED, "Skipped by you")
+            today = dt_util.now().date().isoformat()
+            parts = {p["id"]: p for p in plan_parts(plan)}
+            waiting = [(k, r) for k, r in self._part_runs(plan_id, today).items() if r["state"] in (WAITING, PAUSED)]
+            if skip and waiting:
+                for k, run in waiting:
+                    if k in parts:
+                        self._finish(parts[k], run, SKIPPED, "Skipped by you")
                 plan["skip_next"] = False
             self._changed()
 
@@ -255,23 +324,26 @@ class Scheduler:
         if day < today:
             raise CommandError("That day has passed")
         dates = set(plan.get("skip_dates") or [])
-        run = self.data["runs"].get(plan_id)
+        parts = {p["id"]: p for p in plan_parts(plan)}
+        runs = self._part_runs(plan_id, today) if day == today else {}
         if skip:
             dates.add(day)
-            if day == today and run and run["date"] == today and run["state"] in (WAITING, PAUSED):
-                self._finish(plan, run, SKIPPED, "Skipped by you")
+            for k, run in runs.items():
+                if run["state"] in (WAITING, PAUSED) and k in parts:
+                    self._finish(parts[k], run, SKIPPED, "Skipped by you")
         else:
             dates.discard(day)
             if day == today and plan.get("skip_next"):
                 plan["skip_next"] = False
-            if day == today and run and run["date"] == today and run["state"] == SKIPPED and run.get("detail") == "Skipped by you":
-                # bring today's run back: it waits for its time window again
-                del self.data["runs"][plan_id]
-                for i in range(len(self.data["history"]) - 1, -1, -1):
-                    h = self.data["history"][i]
-                    if h["plan"] == plan_id and h["date"] == today and h["result"] == SKIPPED:
-                        del self.data["history"][i]
-                        break
+            for k, run in runs.items():
+                if run["state"] == SKIPPED and run.get("detail") == "Skipped by you":
+                    # bring today's run back: it waits for its time window again
+                    del self.data["runs"][k]
+                    for i in range(len(self.data["history"]) - 1, -1, -1):
+                        h = self.data["history"][i]
+                        if h["plan"] == k and h["date"] == today and h["result"] == SKIPPED:
+                            del self.data["history"][i]
+                            break
         plan["skip_dates"] = sorted(dates)
         self._changed()
         await self._async_tick()
@@ -301,16 +373,23 @@ class Scheduler:
         plan = self.plan(plan_id)
         if not plan:
             raise CommandError("Plan not found")
-        robot = self._robots().get(plan["robot"])
-        if not robot:
-            raise CommandError("The plan's robot isn't set up")
-        if self._active_run(robot.entry_id):
-            raise CommandError("The robot is already running a plan")
         today = dt_util.now().date().isoformat()
-        run = {"date": today, "state": WAITING, "rooms": None, "done_rooms": [], "manual": True}
-        self.data["runs"][plan_id] = run
-        await self._async_start_run(plan, run, robot)
+        started = 0
+        busy: list[str] = []
+        for part in plan_parts(plan):
+            robot = self._robots().get(part["robot"])
+            if not robot:
+                continue
+            if self._active_run(robot.entry_id):
+                busy.append(robot.name)
+                continue
+            run = {"date": today, "state": WAITING, "rooms": None, "done_rooms": [], "manual": True}
+            self.data["runs"][part["id"]] = run
+            await self._async_start_run(part, run, robot)
+            started += 1
         self._changed()
+        if not started:
+            raise CommandError(f"{' and '.join(busy)} already running a plan" if busy else "The plan's robots aren't set up")
 
     # ---------------------------------------------------------------- state
 
@@ -324,20 +403,24 @@ class Scheduler:
         }
         plans = []
         for p in self.data["plans"]:
-            plans.append(
-                {
-                    **p,
-                    "next": today.isoformat()
-                    if (today_runs.get(p["id"]) or {}).get("state") in (WAITING, PAUSED)
-                    else next_run_text(
-                        p,
-                        today if p["id"] not in today_runs else today + timedelta(days=1),
-                        parse_day(self.data["last_done"].get(p["id"])),
-                        parse_day(self.data["moved"].get(p["id"])),
-                    ),
-                    "today": today_runs.get(p["id"]),
-                }
-            )
+            nexts = []
+            runs = []
+            for part in plan_parts(p):
+                run = today_runs.get(part["id"])
+                if run:
+                    runs.append((part, run))
+                if run and run.get("state") in (WAITING, PAUSED):
+                    nexts.append(today.isoformat())
+                    continue
+                n = next_run_text(
+                    part,
+                    today if not run else today + timedelta(days=1),
+                    parse_day(self.data["last_done"].get(part["id"])),
+                    parse_day(self.data["moved"].get(part["id"])),
+                )
+                if n:
+                    nexts.append(n)
+            plans.append({**p, "next": min(nexts) if nexts else None, "today": self._today_of(runs)})
         return {
             "auto": self.data["auto"],
             "auto_resume": self.data["auto_resume"],
@@ -346,8 +429,8 @@ class Scheduler:
             "plans": plans,
             "robots": [self._robot_info(r) for r in robots.values()],
             "today": today.isoformat(),
-            "calendar": calendar(
-                self.data["plans"],
+            "calendar": self._calendar(
+                self._parts(),
                 today=today,
                 weeks=weeks,
                 last_done=self.data["last_done"],
@@ -360,6 +443,25 @@ class Scheduler:
             "history": self.data["history"][-20:],
             "new_plan": new_plan(next(iter(robots), "")),
         }
+
+    @staticmethod
+    def _calendar(parts: list[dict[str, Any]], **kw: Any) -> list[dict[str, Any]]:
+        """The calendar of all parts, with each plan's parts shown as one item per day."""
+        days = calendar(parts, **kw)
+        return [{"date": d["date"], "items": merge_items(d["items"])} for d in days]
+
+    @staticmethod
+    def _today_of(runs: list[tuple[dict, dict]]) -> dict[str, Any] | None:
+        """Today's state of a plan across its robots: the most telling one, with all their rooms."""
+        if not runs:
+            return None
+        merged = merge_items(
+            [{"plan": part["id"], "status": run["state"], "detail": run.get("detail"), "note": run.get("note")} for part, run in runs]
+        )[0]
+        rooms: list[str] = []
+        for part, run in runs:
+            rooms += [f"{part['robot']}/{r}" for r in (run.get("cleaning_rooms") or run.get("rooms") or part["rooms"])]
+        return {"date": runs[0][1]["date"], "state": merged["status"], "detail": merged["detail"], "rooms": rooms}
 
     @staticmethod
     def _robot_info(robot: Robot) -> dict[str, Any]:
@@ -381,7 +483,7 @@ class Scheduler:
         }
 
     def _active_run(self, robot_id: str) -> tuple[dict, dict] | None:
-        for plan in self.data["plans"]:
+        for plan in self._parts():
             run = self.data["runs"].get(plan["id"])
             if plan["robot"] == robot_id and run and run["state"] == RUNNING:
                 return plan, run
@@ -417,8 +519,9 @@ class Scheduler:
                 plan["skip_dates"] = [d for d in plan["skip_dates"] if d >= today.isoformat()]
                 changed = True
 
+        parts = self._parts()
         # yesterday's unfinished runs: missed, or moved to today
-        for plan in self.data["plans"]:
+        for plan in parts:
             run = self.data["runs"].get(plan["id"])
             if run and run["date"] < today.isoformat() and run["state"] not in FINAL:
                 self._end_of_window(plan, run, parse_day(run["date"]) or today, now)
@@ -427,7 +530,7 @@ class Scheduler:
         # today's due plans
         due = [
             p
-            for p in self.data["plans"]
+            for p in parts
             if p["enabled"]
             and is_due(
                 p,
@@ -436,6 +539,7 @@ class Scheduler:
                 parse_day(self.data["moved"].get(p["id"])),
             )
         ]
+        skipped_next: set[str] = set()
         for plan in due:
             run = self.data["runs"].get(plan["id"])
             if run and run["date"] == today.isoformat():
@@ -449,30 +553,37 @@ class Scheduler:
             self.data["runs"][plan["id"]] = run
             changed = True
             if plan.get("skip_next") or today.isoformat() in plan.get("skip_dates", []):
-                plan["skip_next"] = False
+                if plan.get("skip_next"):
+                    skipped_next.add(plan["parent"])  # reset once every part has been skipped
                 self._finish(plan, run, SKIPPED, "Skipped by you")
             elif rooms is None:
                 self._finish(plan, run, SKIPPED, "Another plan already cleans these rooms today")
 
-        # reminders
-        for plan in due:
-            run = self.data["runs"].get(plan["id"])
-            rem = plan["notify"]["reminder"]
+        for pid in skipped_next:
+            if parent := self.plan(pid):
+                parent["skip_next"] = False
+
+        # reminders: one per plan, however many robots it has
+        for pid in dict.fromkeys(p["parent"] for p in due):
+            parent = self.plan(pid)
+            rem = parent["notify"]["reminder"] if parent else None
+            runs = self._part_runs(pid, today.isoformat())
             if (
-                rem["enabled"]
-                and run
-                and run["state"] not in (SKIPPED,)
-                and not run.get("reminded")
+                rem
+                and rem["enabled"]
+                and any(r["state"] != SKIPPED for r in runs.values())
+                and not any(r.get("reminded") for r in runs.values())
                 and now >= _at(today, rem["time"])
             ):
-                run["reminded"] = True
+                for r in runs.values():
+                    r["reminded"] = True
                 changed = True
-                await self._async_notify(plan, "reminder")
+                await self._async_notify(next(p for p in due if p["parent"] == pid), "reminder")
 
         await self._async_watch_running()
 
         # start or give up on waiting runs
-        for plan in self.data["plans"]:
+        for plan in self._parts():
             run = self.data["runs"].get(plan["id"])
             if not run or run["date"] != today.isoformat() or run["state"] not in (WAITING, PAUSED):
                 continue
@@ -513,7 +624,7 @@ class Scheduler:
 
     async def _async_watch_running(self) -> None:
         """Finish runs when the robot is back, and react to people coming home."""
-        for plan in self.data["plans"]:
+        for plan in self._parts():
             run = self.data["runs"].get(plan["id"])
             if not run or run["state"] != RUNNING:
                 continue
@@ -548,11 +659,15 @@ class Scheduler:
                 else:  # no path from this robot: go by time spent in each room
                     reached = set(run.get("visited", [])) | set(run.get("done_rooms", []))
                     missed = [r for r in run.get("planned_rooms", []) if r not in reached] if reached else []
+                notes = []
                 if missed:
                     names = robot.info()["area_names"]
                     run["missed_rooms"] = missed
-                    room_names = rooms_text([names.get(r) or robot.state.segments.get(r) or r for r in missed])
-                    self._finish(plan, run, PARTIAL, f"Couldn't reach {room_names}")
+                    notes.append(f"Couldn't reach {rooms_text([names.get(r) or robot.state.segments.get(r) or r for r in missed])}")
+                if run.get("no_mop"):
+                    notes.append(run["no_mop"])
+                if notes:
+                    self._finish(plan, run, PARTIAL, "; ".join(notes))
                 else:
                     self._finish(plan, run, DONE, "")
                 # done either way: missed rooms aren't tried again tomorrow
@@ -627,7 +742,14 @@ class Scheduler:
         all_rooms = list(robot.state.segments)
         wanted = run.get("rooms") or plan["rooms"] or all_rooms
         rooms = [r for r in wanted if r not in run.get("done_rooms", []) and (not all_rooms or r in all_rooms)]
-        mode = {k: v for k, v in plan["mode"].items() if v}
+        mode, no_mop, cant = _mode_for(plan, robot)
+        if cant:
+            # a mop-only plan on a robot that can't mop right now: this robot sits it out
+            run["note"] = True
+            self._finish(plan, run, SKIPPED, cant)
+            return
+        if no_mop:
+            run["no_mop"] = no_mop
         try:
             if rooms:
                 await robot.async_command("clean_segments", {"segment_ids": rooms, "custom_order": True, **mode})
@@ -684,42 +806,101 @@ class Scheduler:
                 "area": run.get("area"),
                 "minutes": run.get("minutes"),
                 "paused": run.get("paused_times", 0),
+                "note": bool(run.get("note")),
             }
         )
 
     # -------------------------------------------------------- notifications
 
     async def _async_notify(self, plan: dict, kind: str, rooms: list[str] | None = None, error: bool = False) -> None:
-        cfg = plan["notify"][kind]
+        """Send a plan's reminder, start or end message: one per plan, covering all its robots.
+
+        `plan` is the part (one robot) that triggered it. Start goes out with the first robot to
+        start, end once the last robot is done; errors go out straight away for that robot.
+        """
+        parent = self.plan(plan.get("parent", plan["id"])) or plan
+        cfg = parent["notify"][kind]
         if not cfg.get("enabled") or not cfg.get("to"):
             return
-        robot = self._robots().get(plan["robot"])
-        run = self.data["runs"].get(plan["id"]) or {}
-        names = robot.info()["area_names"] if robot else {}
-        segs = robot.state.segments if robot else {}
-        # the rooms it will actually clean: what's left after other plans, or the plan's own
-        room_list = rooms if rooms is not None else (run.get("cleaning_rooms") or run.get("rooms") or plan["rooms"])
-        if kind == "end" and run.get("missed_rooms"):
-            room_list = [r for r in run.get("planned_rooms", room_list) if r not in run["missed_rooms"]]
+        this_run = self.data["runs"].get(plan["id"]) or {}
+        day = this_run.get("date") or dt_util.now().date().isoformat()
+        parts = {p["id"]: p for p in plan_parts(parent)} or {plan["id"]: plan}
+        runs = {k: r for k, r in self._part_runs(parent["id"], day).items() if k in parts} or {plan["id"]: this_run}
+
+        if error:
+            robot = self._robots().get(plan["robot"])
+            message = f"{robot.name if robot else 'Robot'} stopped with an error: {this_run.get('detail', '')}"
+            await self._async_send(parent, cfg, message)
+            return
+        if kind == "start":
+            if any(r.get("start_sent") for r in runs.values()):
+                return
+            this_run["start_sent"] = True
+            involved = {k: r for k, r in runs.items() if r["state"] not in (SKIPPED, MISSED, MOVED)}
+        elif kind == "end":
+            if any(r["state"] not in FINAL for r in runs.values()) or any(r.get("end_sent") for r in runs.values()):
+                return  # another robot is still at it, or this was already sent
+            for r in runs.values():
+                r["end_sent"] = True
+            involved = {k: r for k, r in runs.items() if r["state"] in (DONE, PARTIAL)}
+        else:
+            involved = {k: r for k, r in runs.items() if r["state"] != SKIPPED}
+        if not involved:
+            return
+
+        robot_names: list[str] = []
+        room_names: list[str] = []
+        whole = True
+        missed: list[str] = []
+        area = 0
+        minutes = 0
+        for k, run in involved.items():
+            part = parts.get(k, plan)
+            robot = self._robots().get(part["robot"])
+            if robot is None:
+                continue
+            robot_names.append(robot.name)
+            names = robot.info()["area_names"]
+            segs = robot.state.segments
+            label = lambda r: names.get(r) or segs.get(r) or r  # noqa: E731
+            if k == plan["id"] and rooms is not None:
+                mine = rooms
+            else:
+                mine = run.get("cleaning_rooms") or run.get("rooms") or part["rooms"]
+            if kind == "end" and run.get("missed_rooms"):
+                mine = [r for r in run.get("planned_rooms", mine) if r not in run["missed_rooms"]]
+                missed += [label(r) for r in run["missed_rooms"]]
+            if part["rooms"] or (kind == "end" and run.get("missed_rooms")):
+                whole = False
+            room_names += [label(r) for r in (mine or list(segs))]
+            area += run.get("area") or 0
+            minutes = max(minutes, run.get("minutes") or 0)
+        if not robot_names:
+            return
         message = format_message(
             cfg.get("message") or "",
-            robot=robot.name if robot else "Robot",
-            plan=plan["name"],
-            task=task_text(plan),
-            rooms=rooms_text([names.get(r) or segs.get(r) or r for r in room_list]),
-            area=run.get("area", "–"),
-            time=f"{run.get('minutes', '–')} min",
+            robot=_join(robot_names),
+            plan=parent["name"],
+            task=task_text(parent),
+            rooms="the whole home" if whole else rooms_text(list(dict.fromkeys(room_names))),
+            area=area if kind == "end" else "–",
+            time=f"{minutes} min" if kind == "end" else "– min",
         )
-        if error:
-            message = f"{robot.name if robot else 'Robot'} stopped with an error: {run.get('detail', '')}"
-        elif kind == "end" and run.get("missed_rooms"):
-            message = f"{message} {run.get('detail', '')}."
+        if kind == "end" and missed:
+            message = f"{message} Couldn't reach {rooms_text(missed)}."
+        if kind == "end":
+            for k, run in involved.items():
+                if run.get("no_mop") and (robot := self._robots().get(parts.get(k, plan)["robot"])):
+                    message = f"{message} {robot.name}: {run['no_mop'].lower()}."
+        await self._async_send(parent, cfg, message)
+
+    async def _async_send(self, parent: dict, cfg: dict, message: str) -> None:
         for service in cfg["to"]:
             if not service.startswith("notify."):
                 continue
             try:
                 await self.hass.services.async_call(
-                    "notify", service.split(".", 1)[1], {"title": plan["name"], "message": message}, blocking=False
+                    "notify", service.split(".", 1)[1], {"title": parent["name"], "message": message}, blocking=False
                 )
             except Exception as err:  # noqa: BLE001 - a broken phone shouldn't break the schedule
                 _LOGGER.warning("Couldn't send notification to %s: %s", service, err)

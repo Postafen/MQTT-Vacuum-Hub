@@ -139,7 +139,7 @@ async def test_nobody_leaves_moves_to_tomorrow(hass, setup, freezer, mqtt_mock):
     assert scheduler.data["runs"][plan["id"]]["state"] == "moved"
     assert scheduler.data["moved"][plan["id"]] == "2026-12-18"
     friday = next(d for d in scheduler.snapshot()["calendar"] if d["date"] == "2026-12-18")
-    assert friday["items"] == [{"plan": plan["id"], "status": "planned"}]
+    assert friday["items"] == [{"plan": plan["id"], "status": "planned", "detail": ""}]
 
 
 async def test_run_anyway_at_latest_start(hass, setup, freezer, mqtt_mock):
