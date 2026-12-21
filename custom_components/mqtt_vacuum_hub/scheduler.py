@@ -404,7 +404,7 @@ class Scheduler:
                 plan["skip_next"] = False
                 self._finish(plan, run, SKIPPED, "Skipped by you")
             elif rooms is None:
-                self._finish(plan, run, SKIPPED, "Mopped the same day by another plan")
+                self._finish(plan, run, SKIPPED, "Another plan already cleans these rooms today")
 
         # reminders
         for plan in due:

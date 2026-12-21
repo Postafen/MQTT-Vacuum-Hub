@@ -35,12 +35,12 @@ def new_plan(robot: str, name: str = "New plan") -> dict[str, Any]:
         "name": name,
         "enabled": True,
         "robot": robot,
-        "repeat": {"type": "interval", "every": 3, "start": None, "from_last_run": True},
+        "repeat": {"type": "interval", "every": 3, "start": None, "from_last_run": True, "days": []},
         "rooms": [],  # empty = whole home
         "mode": {"operation_mode": None, "fan_speed": None, "water_usage": None, "iterations": 1},
         "window": {"start": "09:00", "end": "18:00"},
         "presence": {"only_when_away": False, "on_return": "resume", "if_never_empty": "tomorrow"},
-        "skip_if_mopped": False,
+        "skip_overlap": False,
         "notify": {
             "reminder": {
                 "enabled": False,
@@ -75,6 +75,10 @@ def normalize_plan(plan: dict[str, Any]) -> dict[str, Any]:
     if out["presence"]["if_never_empty"] not in IF_NEVER_EMPTY:
         out["presence"]["if_never_empty"] = "tomorrow"
     out["rooms"] = [str(r) for r in out.get("rooms") or []]
+    # older plans had a vacuum-only version of the overlap rule
+    if plan.get("skip_if_mopped") and "skip_overlap" not in plan:
+        out["skip_overlap"] = True
+    out["skip_overlap"] = bool(out.get("skip_overlap"))
     out["name"] = str(out.get("name") or "Plan")[:60]
     return out
 
@@ -108,32 +112,57 @@ def operation_mode(plan: dict[str, Any]) -> str | None:
     return (plan.get("mode") or {}).get("operation_mode")
 
 
+def _work(plan: dict[str, Any]) -> set[str]:
+    """What a plan does to a floor: vacuum, mop or both."""
+    mode = operation_mode(plan)
+    if mode == "mop":
+        return {"mop"}
+    if mode in MOP_MODES:
+        return {"vacuum", "mop"}
+    return {"vacuum"}  # vacuum, or whatever the robot is set to
+
+
+def _strength(plan: dict[str, Any], all_rooms: list[str]) -> tuple:
+    """Which of two plans keeps a room they both clean: more work, then more rooms, then earlier."""
+    h, m = (plan.get("window", {}).get("start") or "00:00").split(":")[:2]
+    return (len(_work(plan)), len(plan["rooms"] or all_rooms), -(int(h) * 60 + int(m)), plan["id"])
+
+
 def effective_rooms(
     plan: dict[str, Any], same_day: list[dict[str, Any]], all_rooms: list[str]
 ) -> list[str] | None:
     """Rooms this plan should actually clean on a day, or None if it's skipped.
 
-    A vacuum-only plan with skip_if_mopped drops the rooms that another plan
-    on the same robot vacuums *and* mops that day; if nothing is left, the
-    whole plan is skipped. An empty room list means the whole home.
+    With skip_overlap, a plan drops each room that another plan on the same robot
+    cleans that day doing at least the same work (a whole-home mop covers a kitchen
+    mop; vacuum and mop covers vacuum). When both would cover each other, the
+    stronger plan keeps the room, so it's never dropped from both. If nothing is
+    left, the plan is skipped. An empty room list means the whole home.
     """
-    rooms = list(plan["rooms"]) or list(all_rooms)
-    if not (plan.get("skip_if_mopped") and operation_mode(plan) == "vacuum"):
+    if not plan.get("skip_overlap"):
         return plan["rooms"]
-    covered: set[str] = set()
-    for other in same_day:
-        if other["id"] == plan["id"] or other["robot"] != plan["robot"]:
-            continue
-        if operation_mode(other) in MOP_MODES:
-            if not other["rooms"]:  # whole home
-                return None
-            covered |= set(other["rooms"])
-    if not covered:
+    mine = list(plan["rooms"]) or list(all_rooms)
+    work = _work(plan)
+    strength = _strength(plan, all_rooms)
+    others = [
+        o
+        for o in same_day
+        if o["id"] != plan["id"] and o["robot"] == plan["robot"] and not o.get("skip_next")
+    ]
+    dropped = set()
+    for room in mine:
+        for other in others:
+            if (
+                room in (other["rooms"] or all_rooms)
+                and _work(other) >= work
+                and _strength(other, all_rooms) > strength
+            ):
+                dropped.add(room)
+                break
+    if not dropped:
         return plan["rooms"]
-    left = [r for r in rooms if r not in covered]
-    if not left:
-        return None
-    return left
+    left = [r for r in mine if r not in dropped]
+    return left or None
 
 
 def future_due_days(
@@ -213,7 +242,7 @@ def calendar(
             elif it["first"] and plan.get("skip_next"):
                 item.update(status=SKIPPED, detail="Skipped by you")
             elif effective_rooms(plan, same_day, rooms_by_robot.get(plan["robot"], [])) is None:
-                item.update(status=SKIPPED, detail="Another plan vacuums and mops these rooms that day")
+                item.update(status=SKIPPED, detail="Another plan already cleans these rooms that day")
             by_day[d].append(item)
 
     return [{"date": d.isoformat(), "items": items} for d, items in sorted(by_day.items())]

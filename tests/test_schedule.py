@@ -3,6 +3,7 @@
 from datetime import date
 
 from custom_components.mqtt_vacuum_hub.schedule import (
+    new_plan,
     MISSED,
     OFF,
     PLANNED,
@@ -96,7 +97,7 @@ def test_calendar_marks_past_today_and_future():
     assert days[0]["date"] == "2026-12-14" and len(days) == 21  # starts on Monday
     by = {d["date"]: {i["plan"]: i["status"] for i in d["items"]} for d in days}
     sat = next(d for d in days if d["date"] == "2026-12-26")["items"]
-    assert "mops" in next(i for i in sat if i["plan"] == "quick")["detail"]
+    assert "already cleans" in next(i for i in sat if i["plan"] == "quick")["detail"]
     assert by["2026-12-17"] == {"whole": MISSED}
     assert by["2026-12-20"] == {"whole": "waiting"}
     assert by["2026-12-22"] == {"quick": PLANNED}  # Tuesday
@@ -130,3 +131,44 @@ def test_format_message():
         "Bot done: 12 m² in 40 min"
     )
     assert format_message("Hi {unknown}", robot="x") == "Hi {unknown}"
+
+
+def test_new_plan_is_complete():
+    # the card edits this directly, so every list it uses must be there
+    p = new_plan("r1")
+    assert p["repeat"]["days"] == []
+    assert p == {**normalize_plan(p), "id": p["id"]}
+
+
+def test_kitchen_mop_inside_whole_home_mop():
+    """Mop the kitchen every Friday, mop the whole home every 14 days: on a shared Friday, mop the kitchen once."""
+    kitchen = plan(
+        id="kitchen", rooms=["16"], repeat={"type": "weekly", "days": [4]},
+        mode={"operation_mode": "mop"}, skip_overlap=True,
+    )
+    whole = plan(
+        id="whole", rooms=[], repeat={"type": "interval", "every": 14, "start": "2026-12-18", "from_last_run": False},
+        mode={"operation_mode": "mop"}, skip_overlap=True,
+    )
+    rooms = ["16", "17", "18"]
+    # both on: the whole-home plan is stronger, keeps the kitchen; the kitchen plan is skipped
+    assert effective_rooms(kitchen, [kitchen, whole], rooms) is None
+    assert effective_rooms(whole, [kitchen, whole], rooms) == []  # unchanged: whole home
+    days = calendar(
+        [kitchen, whole], today=date(2026, 12, 14), weeks=3, last_done={}, moved={}, history=[],
+        today_runs={}, rooms_by_robot={"r1": rooms}, auto=True,
+    )
+    by = {d["date"]: {i["plan"]: i["status"] for i in d["items"]} for d in days}
+    assert by["2026-12-18"] == {"whole": PLANNED, "kitchen": SKIPPED}  # shared Friday
+    assert by["2026-12-25"] == {"kitchen": PLANNED}  # kitchen alone the next Friday
+    # a kitchen vacuum-and-mop isn't covered by a mop-only whole-home run
+    both = plan(id="both", rooms=["16"], mode={"operation_mode": "vacuum_and_mop"}, skip_overlap=True)
+    assert effective_rooms(both, [both, whole], rooms) == ["16"]
+    # the whole-home mop, if skipped next time, doesn't take the kitchen away
+    whole_skipped = {**whole, "skip_next": True}
+    assert effective_rooms(kitchen, [kitchen, whole_skipped], rooms) == ["16"]
+
+
+def test_old_skip_if_mopped_becomes_skip_overlap():
+    assert normalize_plan({"robot": "r", "skip_if_mopped": True})["skip_overlap"] is True
+    assert normalize_plan({"robot": "r"})["skip_overlap"] is False

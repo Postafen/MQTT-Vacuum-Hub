@@ -492,13 +492,13 @@ export class MqttScheduleCard extends LitElement {
     if (modes.includes("vacuum")) plan.mode.operation_mode = "vacuum";
     plan.id = "";
     plan.name = "";
-    this._draft = plan;
+    this._draft = this._complete(plan);
     this._open("edit");
   }
 
   private _edit(p: PlanView) {
     const { next: _n, today: _t, ...plan } = p;
-    this._draft = clone(plan as Plan);
+    this._draft = this._complete(clone(plan as Plan));
     this._open("edit");
   }
 
@@ -549,6 +549,21 @@ export class MqttScheduleCard extends LitElement {
     }
     await this._ws({ type: "delete", plan_id: this._draft.id });
     this._close();
+  }
+
+  /** Fill anything missing, so the editor never trips over an incomplete plan. */
+  private _complete(p: Plan): Plan {
+    const base = this._data!.new_plan;
+    const out = { ...clone(base), ...p } as Plan;
+    out.repeat = { ...base.repeat, ...p.repeat, days: p.repeat?.days ?? [] };
+    out.mode = { ...base.mode, ...p.mode };
+    out.window = { ...base.window, ...p.window };
+    out.presence = { ...base.presence, ...p.presence };
+    out.rooms = p.rooms ?? [];
+    out.notify = { ...base.notify, ...p.notify };
+    for (const k of Object.keys(base.notify) as (keyof Plan["notify"])[])
+      out.notify[k] = { ...base.notify[k], ...p.notify?.[k], to: p.notify?.[k]?.to ?? [] };
+    return out;
   }
 
   private _set(mut: (p: Plan) => void) {
@@ -765,14 +780,12 @@ export class MqttScheduleCard extends LitElement {
               (v) => this._set((x) => (x.mode.operation_mode = v)),
             )
           : nothing}
-        ${p.mode.operation_mode === "vacuum"
-          ? this._switchRow(
-              "Skip rooms that a vacuum + mop plan cleans the same day",
-              p.skip_if_mopped,
-              (v) => this._set((x) => (x.skip_if_mopped = v)),
-              "So no room is cleaned twice in one day",
-            )
-          : nothing}
+        ${this._switchRow(
+          "Skip rooms another plan already cleans that day",
+          p.skip_overlap,
+          (v) => this._set((x) => (x.skip_overlap = v)),
+          "When the other plan does at least the same, like a whole-home mop on the day of a kitchen mop",
+        )}
         <div class="three">
           ${robot?.fan_speeds.length
             ? this._select("Suction", p.mode.fan_speed, robot.fan_speeds, (v) => this._set((x) => (x.mode.fan_speed = v)))

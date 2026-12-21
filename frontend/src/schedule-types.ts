@@ -17,7 +17,7 @@ export interface Plan {
   mode: { operation_mode: string | null; fan_speed: string | null; water_usage: string | null; iterations: number };
   window: { start: string; end: string };
   presence: { only_when_away: boolean; on_return: string; if_never_empty: string };
-  skip_if_mopped: boolean;
+  skip_overlap: boolean;
   notify: { reminder: NotifyCfg; start: NotifyCfg; end: NotifyCfg };
   skip_next: boolean;
 }
