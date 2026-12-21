@@ -132,7 +132,7 @@ async def ws_command(
     {
         vol.Required("type"): f"{DOMAIN}/manual",
         vol.Required("entry_id"): str,
-        vol.Required("action"): vol.In(["enable", "disable", "move"]),
+        vol.Required("action"): vol.In(["enable", "disable", "move", "dock"]),
         vol.Optional("velocity", default=0): vol.All(vol.Coerce(float), vol.Range(min=-1, max=1)),
         vol.Optional("angle", default=0): vol.All(vol.Coerce(float), vol.Range(min=-180, max=180)),
     }
@@ -147,7 +147,10 @@ async def ws_manual(
         connection.send_error(msg["id"], "not_found", "Robot not found")
         return
     try:
-        await robot.async_manual(msg["action"], msg["velocity"], msg["angle"])
+        if msg["action"] == "dock":
+            await robot.async_manual_dock()
+        else:
+            await robot.async_manual(msg["action"], msg["velocity"], msg["angle"])
     except CommandError as err:
         connection.send_error(msg["id"], "invalid_command", str(err))
         return

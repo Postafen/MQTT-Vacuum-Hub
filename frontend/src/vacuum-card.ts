@@ -14,6 +14,7 @@ const RUNNING = ["cleaning", "moving", "returning"];
 
 export class MqttVacuumCard extends LitElement {
   static properties = {
+    _docking: { state: true },
     hass: { attribute: false },
     _config: { state: true },
     _info: { state: true },
@@ -59,6 +60,7 @@ export class MqttVacuumCard extends LitElement {
   private _viewMode: "map" | "cam" = "map";
   private _knob: [number, number] = [0, 0]; // joystick, -1..1 each way
   private _speed = 0.7;
+  private _docking = false;
   private _barH = 0; // start bar height, so the joystick panel matches it
   private _stickTimer?: number;
   private _stickId: number | null = null;
@@ -645,7 +647,6 @@ export class MqttVacuumCard extends LitElement {
       case "moving":
         return "moving";
       case "docked":
-      case "idle":
         if (s.battery_status === "charging" && (s.battery ?? 100) < 100) return "charging";
         return "sleeping";
     }
@@ -774,6 +775,28 @@ export class MqttVacuumCard extends LitElement {
       : html`<div class="msg">No picture from the camera</div>`;
   }
 
+  private _animUntil: Record<string, number> = {};
+  private _lastLabel: Record<string, string> = {};
+
+  /** A button label that animates only when its text changes, not when the button is first shown. */
+  private _label(slot: string, text: string) {
+    const prev = this._lastLabel[slot];
+    if (prev !== undefined && prev !== text) this._animUntil[slot] = Date.now() + 400;
+    this._lastLabel[slot] = text;
+    const anim = Date.now() < (this._animUntil[slot] ?? 0);
+    return keyed(text, html`<span class="start-label ${anim ? "anim" : ""}">${text}</span>`);
+  }
+
+  private async _dockFromDrive() {
+    this._stickEnd();
+    this._docking = true;
+    try {
+      await this._manual("dock");
+    } finally {
+      this._docking = false;
+    }
+  }
+
   private get _driving() {
     return this._state?.status === "manual_control";
   }
@@ -787,7 +810,7 @@ export class MqttVacuumCard extends LitElement {
     return x > 0 ? "Turning right" : "Turning left";
   }
 
-  private async _manual(action: "enable" | "disable" | "move", velocity = 0, angle = 0) {
+  private async _manual(action: "enable" | "disable" | "move" | "dock", velocity = 0, angle = 0) {
     if (!this.hass || !this._info) return;
     try {
       await this.hass.callWS({ type: "mqtt_vacuum_hub/manual", entry_id: this._info.entry_id, action, velocity, angle });
@@ -897,7 +920,7 @@ export class MqttVacuumCard extends LitElement {
         ></div>
       </div>
       <div class="joy-side">
-        <div class="joy-hint">${driving ? "Drag to drive. Stops when you let go." : "Undock to start driving."}</div>
+        <div class="joy-hint">${driving ? "Drag to drive. Stops when you let go." : "Tap Drive to take control."}</div>
         <div class="seg inner small ${driving ? "" : "dim"}">
           ${(
             [
@@ -911,17 +934,13 @@ export class MqttVacuumCard extends LitElement {
         </div>
         <button
           class="start"
+          ?disabled=${this._docking}
           @click=${async () => {
-            if (driving) {
-              this._stickEnd();
-              await this._manual("disable");
-              await this._send("operation", { operation: "HOME" });
-            } else {
-              await this._manual("enable");
-            }
+            if (driving) await this._dockFromDrive();
+            else await this._manual("enable");
           }}
         >
-          ${keyed(driving ? "dock" : "undock", html`<span class="start-label">${driving ? "Back to dock" : "Undock"}</span>`)}
+          ${this._label("joy", this._docking ? "Docking…" : driving ? "Back to dock" : "Drive")}
         </button>
       </div>
     </div>`;
@@ -995,7 +1014,7 @@ export class MqttVacuumCard extends LitElement {
               </div>`
             : html`<div class="spacer"></div>`}
           <button class="start" ?disabled=${!canStart} @click=${this._start}>
-            ${keyed(label, html`<span class="start-label">${label}</span>`)}
+            ${this._label("start", label)}
           </button>
           <div class="stop-wrap ${showStop ? "show" : ""}" ?inert=${!showStop}>
             <button class="stop" aria-label="Stop" title="Stop" @click=${() => this._send("operation", { operation: "STOP" })}>
@@ -1098,7 +1117,7 @@ export class MqttVacuumCard extends LitElement {
     const hasDock = this._has("AutoEmptyDockManualTriggerCapability") || !!s.dock_status;
     const dockText = dockLabel(s.dock_status) ?? "Idle";
     return html`<div class="bottom-row">
-      <button class="icon-btn" aria-label="Send to dock" title="Send to dock" @click=${() => this._send("operation", { operation: "HOME" })}>
+      <button class="icon-btn" aria-label="Send to dock" title="Send to dock" ?disabled=${this._docking} @click=${() => (this._driving ? this._dockFromDrive() : this._send("operation", { operation: "HOME" }))}>
         <ha-icon icon="mdi:home-import-outline"></ha-icon>
       </button>
       ${this._has("LocateCapability")
@@ -2152,7 +2171,7 @@ export class MqttVacuumCard extends LitElement {
     .start {
       overflow: hidden;
     }
-    .start-label {
+    .start-label.anim {
       display: inline-block;
       animation: label-in 0.25s cubic-bezier(0.2, 0, 0, 1);
     }

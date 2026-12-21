@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable
 from typing import Any
@@ -28,6 +29,9 @@ from .valetudo import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+DOCK_POLL = 0.25  # seconds between status checks while docking after manual control
+DOCK_SETTLE = 1.0  # extra wait after manual control has ended
 
 Listener = Callable[[set[str]], None]
 
@@ -206,6 +210,32 @@ class Robot:
             await self.async_rest("PUT", req[0], req[1])
         except (aiohttp.ClientError, TimeoutError) as err:
             raise CommandError(f"The robot didn't accept that: {err}") from err
+
+    def _status(self) -> str | None:
+        return self.state.value("StatusStateAttribute", "status")
+
+    async def _async_wait_status(self, done: Callable[[str | None], bool], seconds: float) -> bool:
+        for _ in range(int(seconds / DOCK_POLL)):
+            if done(self._status()):
+                return True
+            await asyncio.sleep(DOCK_POLL)
+        return done(self._status())
+
+    async def async_manual_dock(self) -> None:
+        """End driving by hand and send the robot home.
+
+        The robot ignores "go home" while it's still leaving manual control,
+        so wait for that to finish, then send it, and repeat if it doesn't move.
+        """
+        if self._status() == "manual_control":
+            await self.async_manual("disable")
+            await self._async_wait_status(lambda s: s != "manual_control", 8)
+            await asyncio.sleep(DOCK_SETTLE)
+        for _ in range(3):
+            await self.async_command("operation", {"operation": "HOME"})
+            if await self._async_wait_status(lambda s: s in ("returning", "docked"), 5):
+                return
+        raise CommandError("The robot didn't start heading home. Try Send to dock again.")
 
     async def async_rest(self, method: str, path: str, json: Any = None) -> Any:
         """Call Valetudo's REST API on the robot (for features MQTT lacks)."""
