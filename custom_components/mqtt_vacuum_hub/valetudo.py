@@ -34,6 +34,27 @@ CHANGED_MAP = "map"
 CHANGED_SEGMENTS = "segments"
 
 
+# Valetudo's dock error messages -> (dock component, state). First match wins.
+DOCK_ERRORS: tuple[tuple[str, str, str], ...] = (
+    ("clean water tank empty or not installed", "water_tank_clean", "empty"),
+    ("clean water tank empty", "water_tank_clean", "empty"),
+    ("clean water tank not installed", "water_tank_clean", "missing"),
+    ("wastewater tank", "water_tank_dirty", "full"),
+    ("dust bag full", "dustbag", "full"),
+    ("missing dust bag", "dustbag", "missing"),
+    ("dust bag missing", "dustbag", "missing"),
+)
+
+
+def dock_error_parts(error: str | None) -> dict[str, str]:
+    """The dock tank a robot error is about, if any."""
+    text = (error or "").lower()
+    for needle, part, state in DOCK_ERRORS:
+        if needle in text:
+            return {part: state}
+    return {}
+
+
 class CommandError(ValueError):
     """A command from a card or service could not be turned into MQTT."""
 
@@ -194,6 +215,9 @@ class RobotState:
             for k, v in self.values.get("DockComponentStateAttribute", {}).items()
             if "/" not in k and v
         }
+        # Some robots only raise an error ("Mop Dock Clean Water Tank empty") and keep the
+        # tank state at ok, so a dock error counts as that tank's state too.
+        dock_components.update(dock_error_parts(self.value("StatusStateAttribute", "error_description")))
         return {
             "name": self.name,
             "online": self.homie_state in (None, "ready"),
