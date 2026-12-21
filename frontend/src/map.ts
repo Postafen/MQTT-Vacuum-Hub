@@ -41,6 +41,14 @@ export interface Overlay {
   draftZone: [number, number, number, number] | null;
   target: [number, number] | null; // cm
   iconRooms?: string[]; // rooms the card shows as an icon on top of the canvas instead of a text label
+  skipRobot?: boolean; // the card draws the robot on its own layer, so it can glide between updates
+}
+
+/** Robot position in map centimetres, and heading in degrees, as Valetudo reports it. */
+export interface Pose {
+  x: number;
+  y: number;
+  angle: number;
 }
 
 interface Row {
@@ -337,30 +345,9 @@ export class MapView {
       ctx.stroke();
     }
 
-    if (robot) {
-      // flat, like the dock marker: white disc, dark laser sensor, bumper arc in front
+    if (robot && !o.skipRobot) {
       const { x, y, angle } = robot as { x: number; y: number; angle: number };
-      ctx.save();
-      ctx.translate(x, y);
-      ctx.rotate(((angle - 90) * Math.PI) / 180);
-      ctx.beginPath();
-      ctx.arc(0, 0, 8 * s, 0, Math.PI * 2);
-      ctx.fillStyle = c.labelBg;
-      ctx.fill();
-      ctx.lineWidth = 1.5 * s;
-      ctx.strokeStyle = c.text;
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(-1.2 * s, 0, 2.8 * s, 0, Math.PI * 2);
-      ctx.fillStyle = c.text;
-      ctx.fill();
-      ctx.beginPath();
-      ctx.arc(0, 0, 5.6 * s, -0.9, 0.9);
-      ctx.lineWidth = 1.8 * s;
-      ctx.lineCap = "round";
-      ctx.strokeStyle = c.primary;
-      ctx.stroke();
-      ctx.restore();
+      this.paintRobot(ctx, x, y, angle, s, c);
     }
 
     ctx.restore();
@@ -411,6 +398,59 @@ export class MapView {
         ctx.fillText(String(order + 1), bx, sy - 9.5);
       }
     }
+  }
+
+  /** The robot: flat like the dock marker, a white disc, dark laser sensor and a bumper arc in front. */
+  private paintRobot(ctx: CanvasRenderingContext2D, x: number, y: number, angle: number, s: number, c: MapColors) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(((angle - 90) * Math.PI) / 180);
+    ctx.beginPath();
+    ctx.arc(0, 0, 8 * s, 0, Math.PI * 2);
+    ctx.fillStyle = c.labelBg;
+    ctx.fill();
+    ctx.lineWidth = 1.5 * s;
+    ctx.strokeStyle = c.text;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(-1.2 * s, 0, 2.8 * s, 0, Math.PI * 2);
+    ctx.fillStyle = c.text;
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(0, 0, 5.6 * s, -0.9, 0.9);
+    ctx.lineWidth = 1.8 * s;
+    ctx.lineCap = "round";
+    ctx.strokeStyle = c.primary;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /** Draw only the robot, on a separate canvas on top of the map. Cheap enough to run every frame. */
+  drawRobotLayer(canvas: HTMLCanvasElement, cssWidth: number, cssHeight: number, c: MapColors, pose: Pose | null) {
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.round(cssWidth * dpr);
+    const h = Math.round(cssHeight * dpr);
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    this.fit(cssWidth, cssHeight);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cssWidth, cssHeight);
+    if (!pose) return;
+    const [ma, mb, me, mc, md, mf] = this.m;
+    const k = this.scale;
+    ctx.transform(k * ma, k * mc, k * mb, k * md, this.offX + k * me, this.offY + k * mf);
+    const ps = this.pixelSize;
+    this.paintRobot(ctx, pose.x / ps, pose.y / ps, pose.angle, 1 / this.scale, c);
+  }
+
+  /** Screen position (CSS px) of a point in map centimetres. */
+  cmToScreen(x: number, y: number): [number, number] {
+    const ps = this.pixelSize;
+    return this.toScreen(x / ps, y / ps);
   }
 
   /** Where each room's label goes, in screen space (CSS px inside the canvas). */

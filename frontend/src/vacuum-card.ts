@@ -1,6 +1,6 @@
 import { LitElement, html, css, nothing, type PropertyValues, type TemplateResult } from "lit";
 import { keyed } from "lit/directives/keyed.js";
-import { MapView, withAlpha, type Feature, type MapColors } from "./map";
+import { type Pose, MapView, withAlpha, type Feature, type MapColors } from "./map";
 import { dockLabel, formatMinutes, presetLabel, statusLabel } from "./labels";
 import type { Hass, RobotInfo, RobotMap, RobotSummary, SubscribeEvent, VacuumCardConfig } from "./types";
 
@@ -108,6 +108,8 @@ export class MqttVacuumCard extends LitElement {
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    if (this._raf) cancelAnimationFrame(this._raf);
+    this._raf = 0;
     this._stickEnd();
     this._unsubscribe();
     this._resize?.disconnect();
@@ -127,6 +129,78 @@ export class MqttVacuumCard extends LitElement {
         : undefined;
       const [w, h] = (this._layout || "").split("x").map(Number);
       if (this._view && w && h) this._view.fit(w, h);
+    }
+    if (changed.has("_map")) this._glideTo(this._robotTarget());
+  }
+
+  // ---- robot gliding between map updates -------------------------------------------------
+  // Valetudo sends a new position every few seconds. Instead of jumping, the robot glides from
+  // where it's shown to the new spot over about one update interval, so it runs one update behind.
+
+  private _pose: Pose | null = null; // what's drawn now
+  private _glide: { from: Pose; to: Pose; t0: number; dur: number } | null = null;
+  private _lastMapAt = 0;
+  private _raf = 0;
+
+  private _robotTarget(): Pose | null {
+    const e = this._map?.entities.find((x) => x.type === "robot_position");
+    if (!e || e.points.length < 2) return null;
+    return { x: e.points[0], y: e.points[1], angle: e.angle ?? 0 };
+  }
+
+  private _glideTo(target: Pose | null) {
+    const now = performance.now();
+    const interval = this._lastMapAt ? now - this._lastMapAt : 0;
+    this._lastMapAt = now;
+    const still =
+      !target ||
+      !this._pose ||
+      this._config?.animations === false ||
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches ||
+      Math.hypot(target.x - this._pose.x, target.y - this._pose.y) > 300 || // relocalised or carried: jump
+      interval > 15000; // first update in a long while
+    if (still) {
+      this._glide = null;
+      this._pose = target;
+      return;
+    }
+    this._glide = { from: { ...this._pose! }, to: target!, t0: now, dur: Math.max(250, Math.min(4000, interval)) };
+    if (!this._raf) this._raf = requestAnimationFrame(this._frame);
+  }
+
+  private _frame = () => {
+    this._raf = 0;
+    const g = this._glide;
+    if (!g) return;
+    const t = Math.min(1, (performance.now() - g.t0) / g.dur);
+    let da = ((g.to.angle - g.from.angle + 540) % 360) - 180; // turn the short way round
+    this._pose = {
+      x: g.from.x + (g.to.x - g.from.x) * t,
+      y: g.from.y + (g.to.y - g.from.y) * t,
+      angle: g.from.angle + da * t,
+    };
+    this._paintRobot();
+    if (t < 1) this._raf = requestAnimationFrame(this._frame);
+    else this._glide = null;
+  };
+
+  /** Draw the robot layer and move the robot's status badge along with it. */
+  private _paintRobot() {
+    const canvas = this.renderRoot.querySelector<HTMLCanvasElement>("canvas.robot-layer");
+    const wrap = this.renderRoot.querySelector<HTMLElement>(".map-wrap");
+    if (!canvas || !wrap || !this._view) return;
+    const w = wrap.clientWidth;
+    const h = wrap.clientHeight;
+    if (!w || !h) return;
+    const pose = this._pose ?? this._robotTarget();
+    this._view.drawRobotLayer(canvas, w, h, this._colors(), pose);
+    // the badge is placed for the newest position; shift it to where the robot is drawn
+    const badge = this.renderRoot.querySelector<HTMLElement>(".badge.on-robot");
+    const target = this._robotTarget();
+    if (badge && pose && target) {
+      const [px, py] = this._view.cmToScreen(pose.x, pose.y);
+      const [tx, ty] = this._view.cmToScreen(target.x, target.y);
+      badge.style.translate = `${(px - tx).toFixed(1)}px ${(py - ty).toFixed(1)}px`;
     }
   }
 
@@ -335,7 +409,9 @@ export class MqttVacuumCard extends LitElement {
       draftZone: this._draft,
       target: this._mode === "goto" ? this._target : null,
       iconRooms: this._iconRooms(),
+      skipRobot: true,
     });
+    this._paintRobot();
     // zone handles are HTML on top of the canvas; re-render them when the map size changes
     const layout = `${w}x${h}`;
     if (layout !== this._layout) this._layout = layout;
@@ -617,7 +693,8 @@ export class MqttVacuumCard extends LitElement {
               @pointermove=${this._onMove}
               @pointerup=${this._onUp}
               @pointercancel=${() => ((this._pointer = null), (this._draft = null))}
-            ></canvas>`
+            ></canvas>
+            <canvas class="robot-layer" aria-hidden="true"></canvas>`
           : html`<div class="msg">Waiting for the map…</div>`}
         ${camView ? nothing : this._renderRoomIcons()} ${camView ? nothing : this._renderBadges()}
         ${camView ? nothing : this._renderZones()}
@@ -725,7 +802,7 @@ export class MqttVacuumCard extends LitElement {
       if (top < 4) top = pos[1] + 8;
       top = Math.min(H - 30, top);
       return html`<div
-        class="badge ${kind}"
+        class="badge ${kind} ${side === "left" ? "on-robot" : ""}"
         style="left:${left}px;top:${top}px"
         role="img"
         aria-label=${LABEL[kind]}
@@ -1438,6 +1515,13 @@ export class MqttVacuumCard extends LitElement {
       border-radius: 12px;
       overflow: hidden;
       background: var(--mvh-fill);
+    }
+    canvas.robot-layer {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
     }
     canvas.map {
       position: absolute;
