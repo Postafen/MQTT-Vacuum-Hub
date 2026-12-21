@@ -39,6 +39,7 @@ export interface RobotSummary {
   battery: number | null;
   battery_status: string | null;
   dock_status: string | null;
+  dock_components?: Record<string, string>; // ok, missing, empty, full or unknown
   presets: Record<string, Preset>;
   toggles: Record<string, boolean>;
   carpet_sensor_mode: Preset | null;

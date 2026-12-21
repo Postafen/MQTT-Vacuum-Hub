@@ -182,3 +182,17 @@ def test_robot_segment():
     s.map["entities"][0]["points"] = [250, 150]  # pixel 50 -> Living room
     assert robot_segment(s.map) == "17"
     assert robot_segment(None) is None
+
+
+def test_dock_components():
+    s = RobotState()
+    for prop, val in [("water_tank_clean", "empty"), ("water_tank_dirty", "ok"), ("detergent", "missing"), ("dustbag", "full")]:
+        s.handle_message(f"DockComponentStateAttribute/{prop}", val.encode())
+    s.handle_message("DockComponentStateAttribute/$name", b"Dock Component state")
+    assert s.summary()["dock_components"] == {
+        "water_tank_clean": "empty",
+        "water_tank_dirty": "ok",
+        "detergent": "missing",
+        "dustbag": "full",
+    }
+    assert RobotState().summary()["dock_components"] == {}

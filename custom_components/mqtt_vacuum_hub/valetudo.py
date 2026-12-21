@@ -188,6 +188,12 @@ class RobotState:
         attachments = {
             k: v == "true" for k, v in self.values.get("AttachmentStateAttribute", {}).items()
         }
+        # clean water, dirty water, detergent, dust bag: ok, missing, empty, full or unknown
+        dock_components = {
+            k: v
+            for k, v in self.values.get("DockComponentStateAttribute", {}).items()
+            if "/" not in k and v
+        }
         return {
             "name": self.name,
             "online": self.homie_state in (None, "ready"),
@@ -198,6 +204,7 @@ class RobotState:
             "battery": _int(self.value("BatteryStateAttribute", "level")),
             "battery_status": self.value("BatteryStateAttribute", "status"),
             "dock_status": self.value("DockStatusStateAttribute", "status"),
+            "dock_components": dock_components,
             "presets": presets,
             "toggles": toggles,
             "carpet_sensor_mode": {

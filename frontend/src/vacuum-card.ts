@@ -1118,9 +1118,29 @@ export class MqttVacuumCard extends LitElement {
     return { name: worst.name, pct: worst.pct!, bad: worst.pct! <= 0 };
   }
 
+  /** The dock tank that most needs attention: empty or full beats not inserted. */
+  private _dockProblem() {
+    const comps = this._state?.dock_components ?? {};
+    let found: { name: string; pct: number; bad: boolean; text: string } | null = null;
+    for (const [id, name] of DOCK_PARTS) {
+      const [label, level] = DOCK_STATE[comps[id] ?? ""] ?? ["", "muted"];
+      if (level === "bad") return { name, pct: 0, bad: true, text: `${name} ${label.toLowerCase()}` };
+      if (level === "warn" && !found) found = { name, pct: 0, bad: false, text: `${name} not inserted` };
+    }
+    return found;
+  }
+
   private _consChip() {
-    const w = this._worstConsumable();
+    const c = this._worstConsumable();
+    const d = this._dockProblem();
+    // the most urgent of the two: anything red first, then the dock (it stops cleaning), then low parts
+    const w = d && (d.bad || !c?.bad) ? { ...d } : c ? { ...c, text: "" } : null;
     if (!w) return nothing;
+    if (w.text) {
+      return html`<button class="cons-chip ${w.bad ? "bad" : "warn"}" title=${w.text} aria-label=${w.text} @click=${() => (this._moreOpen = true)}>
+        <ha-icon icon="mdi:alert-circle-outline"></ha-icon>${w.text}
+      </button>`;
+    }
     return html`<button
       class="cons-chip ${w.bad ? "bad" : "warn"}"
       title=${w.bad ? `${w.name} needs replacing` : `${w.name} ${w.pct}% left`}
@@ -1178,6 +1198,22 @@ export class MqttVacuumCard extends LitElement {
     return dockLabel(s.dock_status) ?? "";
   }
 
+  private _renderDockParts() {
+    const comps = this._state?.dock_components ?? {};
+    const parts = DOCK_PARTS.filter(([id]) => comps[id]);
+    if (!parts.length) return nothing;
+    return html`<div class="dock-parts">
+      ${parts.map(([id, name, icon]) => {
+        const [label, level] = DOCK_STATE[comps[id]] ?? [comps[id], "muted"];
+        return html`<div class="dock-part lvl-${level}">
+          <span class="dock-part-icon"><ha-icon icon=${icon}></ha-icon></span>
+          <span class="dock-part-text"><span>${name}</span><span class="dock-part-state">${label}</span></span>
+          ${level === "bad" ? html`<ha-icon class="cons-alert" icon="mdi:alert-circle" aria-hidden="true"></ha-icon>` : nothing}
+        </div>`;
+      })}
+    </div>`;
+  }
+
   private _renderMore(): TemplateResult {
     const s = this._state!;
     const toggles: [string, string][] = [
@@ -1193,9 +1229,10 @@ export class MqttVacuumCard extends LitElement {
         <button class="close" aria-label="Close" @click=${() => (this._moreOpen = false)}><ha-icon icon="mdi:close"></ha-icon></button>
       </div>
 
-      ${this._has("AutoEmptyDockManualTriggerCapability") || s.dock_status
+      ${this._has("AutoEmptyDockManualTriggerCapability") || s.dock_status || Object.keys(s.dock_components ?? {}).length
         ? html`<h3 id="sec-dock">Dock</h3>
             <div class="rowline"><span>Status</span><span class="muted">${dockLabel(s.dock_status) ?? "Idle"}</span></div>
+            ${this._renderDockParts()}
             ${this._has("AutoEmptyDockManualTriggerCapability")
               ? html`<div class="rowline"><span>Empty the dustbin now</span><button class="small-btn" @click=${() => this._send("empty_dock")}>Empty</button></div>`
               : nothing}`
@@ -2051,6 +2088,65 @@ export class MqttVacuumCard extends LitElement {
       gap: 4px;
       --mdc-icon-size: 20px;
     }
+    .dock-parts {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      margin: 4px 0 8px;
+    }
+    .dock-part {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: color-mix(in srgb, var(--primary-text-color) 6%, transparent);
+      min-width: 0;
+    }
+    .dock-part-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      --mdc-icon-size: 20px;
+      background: color-mix(in srgb, var(--primary-text-color) 8%, transparent);
+    }
+    .dock-part-text {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      flex: 1;
+      font-size: 14px;
+    }
+    .dock-part-state {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--secondary-text-color);
+    }
+    .dock-part.lvl-ok .dock-part-state {
+      color: var(--success-color, #43a047);
+    }
+    .dock-part.lvl-ok .dock-part-icon {
+      color: var(--success-color, #43a047);
+      background: color-mix(in srgb, var(--success-color, #43a047) 14%, transparent);
+    }
+    .dock-part.lvl-warn .dock-part-state,
+    .dock-part.lvl-warn .dock-part-icon {
+      color: var(--warning-color, #ffa600);
+    }
+    .dock-part.lvl-warn .dock-part-icon {
+      background: color-mix(in srgb, var(--warning-color, #ffa600) 16%, transparent);
+    }
+    .dock-part.lvl-bad .dock-part-state,
+    .dock-part.lvl-bad .dock-part-icon {
+      color: var(--error-color, #db4437);
+    }
+    .dock-part.lvl-bad .dock-part-icon {
+      background: color-mix(in srgb, var(--error-color, #db4437) 16%, transparent);
+    }
     .cons-chip {
       display: inline-flex;
       align-items: center;
@@ -2060,7 +2156,7 @@ export class MqttVacuumCard extends LitElement {
       padding: 2px 8px 2px 5px;
       font-size: 11px;
       font-weight: 500;
-      max-width: 120px;
+      max-width: 150px;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -2548,6 +2644,21 @@ export class MqttVacuumCard extends LitElement {
 }
 
 const LOW_PCT = 15;
+
+// Dock tanks as Valetudo reports them: a state, not a level.
+const DOCK_PARTS: [string, string, string][] = [
+  ["water_tank_clean", "Clean water", "mdi:water"],
+  ["water_tank_dirty", "Dirty water", "mdi:water-outline"],
+  ["detergent", "Detergent", "mdi:bottle-tonic-outline"],
+  ["dustbag", "Dust bag", "mdi:delete-variant"],
+];
+const DOCK_STATE: Record<string, [string, "ok" | "warn" | "bad" | "muted"]> = {
+  ok: ["OK", "ok"],
+  empty: ["Empty", "bad"],
+  full: ["Full", "bad"],
+  missing: ["Not inserted", "warn"],
+  unknown: ["Unknown", "muted"],
+};
 
 /** Remaining life in %, or null when we don't know the part's full lifetime. */
 function consumablePct(c: { value: number | null; unit: "%" | "min"; max: number | null }): number | null {
