@@ -433,10 +433,22 @@ export class MapView {
     if (this.decor === "santa") this.paintSantaHat(ctx, x, y, s);
   }
 
-  /** A little Santa hat on top, always upright, whichever way the robot faces. */
+  /**
+   * Undo the map's rotation and mirroring (the card's rotate and mirror settings) at the current
+   * point, so what's drawn next is the right way up on screen. They only ever turn by quarter turns
+   * and flip, so undoing them is the transpose.
+   */
+  private upright(ctx: CanvasRenderingContext2D) {
+    const [ma, mb, , mc, md] = this.m;
+    ctx.transform(ma, mb, mc, md, 0, 0);
+  }
+
+  /** A little Santa hat on top, always upright on screen, whichever way the robot or map is turned. */
   private paintSantaHat(ctx: CanvasRenderingContext2D, x: number, y: number, s: number) {
     ctx.save();
-    ctx.translate(x, y - 5 * s);
+    ctx.translate(x, y);
+    this.upright(ctx);
+    ctx.translate(0, -5 * s);
     ctx.rotate(0.18);
     // the red cap, flopping over to the right
     ctx.beginPath();
@@ -468,6 +480,8 @@ export class MapView {
   private paintPumpkin(ctx: CanvasRenderingContext2D, x: number, y: number, angle: number, s: number, c: MapColors) {
     ctx.save();
     ctx.translate(x, y);
+    ctx.save();
+    this.upright(ctx);
     // ribbed body: overlapping lobes
     const lobes: [number, number, number][] = [
       [-4.2, 4.6, 8.2],
@@ -512,7 +526,8 @@ export class MapView {
     ctx.lineTo(-2.4 * s, 3 * s);
     ctx.closePath();
     ctx.fill();
-    // which way it's heading
+    ctx.restore();
+    // which way it's heading, on the map as it's turned
     ctx.rotate(((angle - 90) * Math.PI) / 180);
     ctx.beginPath();
     ctx.arc(0, 0, 10.5 * s, -0.7, 0.7);
