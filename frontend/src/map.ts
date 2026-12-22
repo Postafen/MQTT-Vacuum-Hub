@@ -658,21 +658,21 @@ export class MapView {
 
     // sparkles: tiny four-point stars that twinkle now and then
     for (const id of fx.sparkle) {
-      const n = count(id, 4, 4);
+      const n = count(id, 3, 6);
       for (let i = 0; i < n; i++) {
         const period = 3600 + rnd(id, i, -1) * 2400;
         const phase = t / period + rnd(id, i, -2);
         const round = Math.floor(phase);
         const f = phase - round;
-        const b = f < 0.25 ? Math.sin((f / 0.25) * Math.PI) : 0; // short twinkle, then a rest
+        const b = f < 0.3 ? Math.sin((f / 0.3) * Math.PI) : 0; // short twinkle, then a rest
         if (b <= 0.01) continue;
         const p = spot(id, i, round);
         if (!p) continue;
-        const r = 4.2 * b;
+        const r = 5.2 * b;
         ctx.save();
         ctx.translate(p[0], p[1]);
         ctx.rotate(rnd(id, i, round + 7) * 0.8);
-        ctx.fillStyle = ink(0.75 * b);
+        ctx.fillStyle = ink(0.85 * b);
         ctx.beginPath();
         ctx.moveTo(0, -r);
         ctx.quadraticCurveTo(0, 0, r, 0);
@@ -686,20 +686,20 @@ export class MapView {
 
     // bubbles: small rings drifting up and fading where it mopped
     for (const id of fx.bubble) {
-      const n = count(id, 5, 3);
+      const n = count(id, 4, 5);
       for (let i = 0; i < n; i++) {
         const period = 5200 + rnd(id, i, -3) * 2600;
         const phase = t / period + rnd(id, i, -4);
         const round = Math.floor(phase);
         const f = phase - round;
-        if (f > 0.6) continue; // resting between bubbles
-        const g = f / 0.6;
+        if (f > 0.7) continue; // resting between bubbles
+        const g = f / 0.7;
         const p = spot(id, i + 50, round);
         if (!p) continue;
-        const a = Math.sin(g * Math.PI) * 0.45;
-        const r = 1.8 + 1.6 * rnd(id, i, round + 3);
+        const a = Math.sin(g * Math.PI) * 0.55;
+        const r = 2.2 + 1.8 * rnd(id, i, round + 3);
         const x = p[0] + Math.sin(g * Math.PI * 2) * 1.5;
-        const y = p[1] - g * 10;
+        const y = p[1] - g * 12;
         ctx.beginPath();
         ctx.arc(x, y, r, 0, Math.PI * 2);
         ctx.fillStyle = ink(a * 0.25);
