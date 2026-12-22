@@ -48,6 +48,7 @@ rotate: 90                  # optional: 0, 90, 180 or 270 (clockwise)
 mirror_x: false             # optional: flip the map left–right
 mirror_y: false             # optional: flip the map up–down
 animations: true            # optional: status badges, the gliding robot and room effects (glow, sparkles, bubbles)
+seasonal_decor: true        # optional: a Santa hat in December and a pumpkin in October
 camera_entity: camera.hallway # optional: adds a camera view with a joystick for driving by hand
 room_icons: false           # optional: show rooms linked to an area as that area's icon instead of its name
 ```

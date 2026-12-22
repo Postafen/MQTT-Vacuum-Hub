@@ -8,6 +8,7 @@ const LABELS: Record<string, string> = {
   mirror_x: "Mirror left–right",
   mirror_y: "Mirror up–down",
   animations: "Animations: status badges, gliding robot, room glow, sparkles and bubbles",
+  seasonal_decor: "Seasonal decor: a Santa hat in December, a pumpkin in October",
   room_icons: "Show rooms as their Home Assistant area icon instead of their name",
   camera_entity: "Camera (optional, adds a camera view with a joystick)",
 };
@@ -75,12 +76,13 @@ export class MqttVacuumCardEditor extends LitElement {
       },
       { name: "camera_entity", selector: { entity: { domain: "camera" } } },
       { name: "animations", selector: { boolean: {} } },
+      { name: "seasonal_decor", selector: { boolean: {} } },
       { name: "room_icons", selector: { boolean: {} } },
     ];
     return html`
       <ha-form
         .hass=${this.hass}
-        .data=${{ ...this._config, rotate: String(this._config.rotate ?? 0), animations: this._config.animations !== false }}
+        .data=${{ ...this._config, rotate: String(this._config.rotate ?? 0), animations: this._config.animations !== false, seasonal_decor: this._config.seasonal_decor !== false }}
         .schema=${schema}
         .computeLabel=${(s: { name: string }) => LABELS[s.name] ?? s.name}
         @value-changed=${this._changed}
@@ -98,6 +100,7 @@ export class MqttVacuumCardEditor extends LitElement {
     else delete raw.rotate;
     for (const k of ["title", "mirror_x", "mirror_y", "camera_entity", "room_icons"]) if (!raw[k]) delete raw[k];
     if (raw.animations !== false) delete raw.animations; // on is the default
+    if (raw.seasonal_decor !== false) delete raw.seasonal_decor; // on is the default
     const config = raw as unknown as VacuumCardConfig;
     this.dispatchEvent(new CustomEvent("config-changed", { detail: { config }, bubbles: true, composed: true }));
   }

@@ -86,7 +86,14 @@ export class MqttVacuumCard extends LitElement {
   }
 
   static getStubConfig() {
-    return { type: "custom:mqtt-vacuum-card" };
+    return { type: "custom:mqtt-vacuum-card", seasonal_decor: true };
+  }
+
+  /** The robot's seasonal look, unless turned off: a Santa hat in December, a pumpkin in October. */
+  private _decor(): "santa" | "pumpkin" | null {
+    if (this._config?.seasonal_decor === false) return null;
+    const month = new Date().getMonth();
+    return month === 11 ? "santa" : month === 9 ? "pumpkin" : null;
   }
 
   setConfig(config: VacuumCardConfig) {
@@ -130,6 +137,7 @@ export class MqttVacuumCard extends LitElement {
             mirrorY: !!this._config?.mirror_y,
           })
         : undefined;
+      if (this._view) this._view.decor = this._decor();
       const [w, h] = (this._layout || "").split("x").map(Number);
       if (this._view && w && h) this._view.fit(w, h);
     }

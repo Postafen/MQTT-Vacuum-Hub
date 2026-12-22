@@ -531,21 +531,26 @@ export class MqttScheduleCard extends LitElement {
                     <span class="item-name">${plan.name}</span>
                     ${this._robotTag(plan)}
                   </span>
-                  <span class="st ${bad ? "bad" : it.status === "done" ? "ok" : ""}" title=${it.detail ?? ""}
-                    >${STATUS[it.status] ?? it.status}${it.detail && it.status !== "done" && !byYou ? html`<br /><small>${it.detail}</small>` : nothing}</span
-                  >
-                  <button
-                    class="small ${byYou ? "on" : ""}"
-                    ?disabled=${!can || this._busy === `skip:${it.plan}`}
-                    @click=${() => this._skipDay(it.plan, day, !byYou)}
-                  >
-                    ${byYou ? "Undo skip" : "Skip"}
-                  </button>
+                  ${it.status === "planned"
+                    ? nothing
+                    : html`<span class="st ${bad ? "bad" : it.status === "done" ? "ok" : ""}" title=${it.detail ?? ""}
+                        >${STATUS[it.status] ?? it.status}${it.detail && it.status !== "done" && !byYou
+                          ? html`<br /><small>${it.detail}</small>`
+                          : nothing}</span
+                      >`}
+                  ${can
+                    ? html`<button
+                        class="small ${byYou ? "on" : ""}"
+                        ?disabled=${this._busy === `skip:${it.plan}`}
+                        @click=${() => this._skipDay(it.plan, day, !byYou)}
+                      >
+                        ${byYou ? "Undo skip" : "Skip"}
+                      </button>`
+                    : nothing}
                 </div>`;
               })
             : html`<div class="item muted">
                 <span class="grow">Nothing planned</span>
-                <button class="small" disabled>Skip</button>
               </div>`}
         </div>
       </div>

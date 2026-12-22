@@ -92,6 +92,7 @@ export interface VacuumCardConfig {
   mirror_x?: boolean;
   mirror_y?: boolean;
   animations?: boolean; // status badges on the robot and dock, default on
+  seasonal_decor?: boolean; // Santa hat in December, pumpkin in October, default on
   camera_entity?: string;
   room_icons?: boolean;
 }

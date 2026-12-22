@@ -400,8 +400,15 @@ export class MapView {
     }
   }
 
+  /** Seasonal look for the robot: a Santa hat in December, a pumpkin in October. */
+  decor: "santa" | "pumpkin" | null = null;
+
   /** The robot: flat like the dock marker, a white disc, dark laser sensor and a bumper arc in front. */
   private paintRobot(ctx: CanvasRenderingContext2D, x: number, y: number, angle: number, s: number, c: MapColors) {
+    if (this.decor === "pumpkin") {
+      this.paintPumpkin(ctx, x, y, angle, s, c);
+      return;
+    }
     ctx.save();
     ctx.translate(x, y);
     ctx.rotate(((angle - 90) * Math.PI) / 180);
@@ -418,6 +425,97 @@ export class MapView {
     ctx.fill();
     ctx.beginPath();
     ctx.arc(0, 0, 5.6 * s, -0.9, 0.9);
+    ctx.lineWidth = 1.8 * s;
+    ctx.lineCap = "round";
+    ctx.strokeStyle = c.primary;
+    ctx.stroke();
+    ctx.restore();
+    if (this.decor === "santa") this.paintSantaHat(ctx, x, y, s);
+  }
+
+  /** A little Santa hat on top, always upright, whichever way the robot faces. */
+  private paintSantaHat(ctx: CanvasRenderingContext2D, x: number, y: number, s: number) {
+    ctx.save();
+    ctx.translate(x, y - 5 * s);
+    ctx.rotate(0.18);
+    // the red cap, flopping over to the right
+    ctx.beginPath();
+    ctx.moveTo(-7 * s, 0);
+    ctx.bezierCurveTo(-6 * s, -8 * s, 0, -13 * s, 6 * s, -12 * s);
+    ctx.bezierCurveTo(9 * s, -11.5 * s, 10 * s, -8 * s, 9.5 * s, -5.5 * s);
+    ctx.bezierCurveTo(7 * s, -8.5 * s, 4.5 * s, -8 * s, 4 * s, -6 * s);
+    ctx.lineTo(7 * s, 0);
+    ctx.closePath();
+    ctx.fillStyle = "#d32f2f";
+    ctx.fill();
+    ctx.lineWidth = 0.8 * s;
+    ctx.strokeStyle = "rgba(0,0,0,0.35)";
+    ctx.stroke();
+    // white fur band and pompom
+    ctx.beginPath();
+    ctx.roundRect(-8.5 * s, -1.8 * s, 17 * s, 4 * s, 2 * s);
+    ctx.fillStyle = "#fafafa";
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(9.6 * s, -4.6 * s, 2.3 * s, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /** The robot as a jack-o'-lantern: upright, with the bumper arc still showing which way it faces. */
+  private paintPumpkin(ctx: CanvasRenderingContext2D, x: number, y: number, angle: number, s: number, c: MapColors) {
+    ctx.save();
+    ctx.translate(x, y);
+    // ribbed body: overlapping lobes
+    const lobes: [number, number, number][] = [
+      [-4.2, 4.6, 8.2],
+      [4.2, 4.6, 8.2],
+      [0, 5.2, 8.6],
+    ];
+    ctx.lineWidth = 0.9 * s;
+    ctx.strokeStyle = "#a84300";
+    for (const [dx, rx, ry] of lobes) {
+      ctx.beginPath();
+      ctx.ellipse(dx * s, 0.6 * s, rx * s, ry * s * 0.9, 0, 0, Math.PI * 2);
+      ctx.fillStyle = dx ? "#e66a00" : "#f57c00";
+      ctx.fill();
+      ctx.stroke();
+    }
+    // stem
+    ctx.beginPath();
+    ctx.moveTo(-1.2 * s, -6.4 * s);
+    ctx.quadraticCurveTo(-0.6 * s, -10 * s, 2.4 * s, -10.6 * s);
+    ctx.lineTo(2.6 * s, -9 * s);
+    ctx.quadraticCurveTo(1 * s, -8.6 * s, 1.2 * s, -6.4 * s);
+    ctx.closePath();
+    ctx.fillStyle = "#558b2f";
+    ctx.fill();
+    // face
+    ctx.fillStyle = "#3e1f00";
+    for (const sx of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(sx * 1.4 * s, -0.6 * s);
+      ctx.lineTo(sx * 4.4 * s, -0.6 * s);
+      ctx.lineTo(sx * 2.9 * s, -3.4 * s);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.beginPath();
+    ctx.moveTo(-4.6 * s, 2 * s);
+    ctx.quadraticCurveTo(0, 6.4 * s, 4.6 * s, 2 * s);
+    ctx.lineTo(2.4 * s, 3 * s);
+    ctx.lineTo(1.2 * s, 2.2 * s);
+    ctx.lineTo(0, 3.2 * s);
+    ctx.lineTo(-1.2 * s, 2.2 * s);
+    ctx.lineTo(-2.4 * s, 3 * s);
+    ctx.closePath();
+    ctx.fill();
+    // which way it's heading
+    ctx.rotate(((angle - 90) * Math.PI) / 180);
+    ctx.beginPath();
+    ctx.arc(0, 0, 10.5 * s, -0.7, 0.7);
     ctx.lineWidth = 1.8 * s;
     ctx.lineCap = "round";
     ctx.strokeStyle = c.primary;
