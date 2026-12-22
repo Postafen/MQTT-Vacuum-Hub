@@ -1,4 +1,4 @@
-import { nearestOnPath, plausibleRoute } from "./path-match";
+import { findAnchor, pathAnchor, plausibleRoute } from "./path-match";
 import { LitElement, html, css, nothing, type PropertyValues, type TemplateResult } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { type Pose, MapView, withAlpha, type Feature, type MapColors } from "./map";
@@ -148,7 +148,9 @@ export class MqttVacuumCard extends LitElement {
   // when the real robot stopped. The path is drawn up to where the robot is shown.
 
   private _pose: Pose | null = null; // what's drawn now
-  private _samples: { t: number; pose: Pose; route: [number, number][]; onPath: boolean }[] = []; // positions as they arrived, with the way there
+  // positions as they arrived, with the way there and where the path ended then
+  private _samples: { t: number; pose: Pose; route: [number, number][]; onPath: boolean; anchor: number[] }[] = [];
+  private _cut = -1; // where the line behind the robot was last cut // positions as they arrived, with the way there
   private _pathLen = 0; // length of the path at the last update
   private _mapVersion = 0; // counts map updates, so the line behind is redrawn when the path changes
   private _cutKey = ""; // what the line behind was last drawn for
@@ -167,17 +169,25 @@ export class MqttVacuumCard extends LitElement {
     return { x: e.points[0], y: e.points[1], angle: e.angle ?? 0 };
   }
 
-  private _growth: number[] = []; // how many points the path grew by in each of the last map updates
   private _pathKey = -1;
   private _pathCache: number[] = [];
+  private _pathBreaks = new Set<number>(); // indexes where a new stretch of path starts
 
   private _pathPoints(): number[] {
     // some robots (Dreame, Mova) start a new path for each stretch, like the edge lap and then the
-    // lanes: join them in order, or only the first stretch would show
+    // lanes: join them in order, or only the first stretch would show. Where one stretch ends and
+    // the next starts, it moved without recording: no line is drawn there.
     const key = this._mapVersion;
     if (this._pathKey !== key || !this._map) {
       this._pathKey = key;
-      this._pathCache = (this._map?.entities ?? []).filter((x) => x.type === "path").flatMap((x) => x.points);
+      const pts: number[] = [];
+      this._pathBreaks = new Set();
+      for (const e of this._map?.entities ?? []) {
+        if (e.type !== "path" || !e.points.length) continue;
+        if (pts.length) this._pathBreaks.add(pts.length / 2);
+        pts.push(...e.points);
+      }
+      this._pathCache = pts;
     }
     return this._pathCache;
   }
@@ -186,28 +196,15 @@ export class MqttVacuumCard extends LitElement {
     return this._config?.animations === false || window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   }
 
-  /**
-   * Where on its path the robot was, looking only at the newest points: the ones added in the last
-   * few map updates. Older parts of the path can pass right by the robot (it drives over spots it
-   * already cleaned, or goes home without adding to the path), and matching those would cut the line
-   * behind it short or send it racing along old parts. -1: not on the newest part.
-   */
-  private _nearestOnPath(path: number[], x: number, y: number): number {
-    // the path stopped growing: it's driving without adding to it (on its way home, say)
-    if (this._growth.length && this._growth[this._growth.length - 1] === 0) return -1;
-    const window = this._growth.reduce((a, b) => a + b, 0) + 30;
-    return nearestOnPath(path, x, y, window);
-  }
-
   /** Show the robot where it is now, with its whole path, and forget the history. */
   private _snap(target: Pose | null) {
     const path = this._pathPoints();
     this._pose = target;
     this._arrived = performance.now();
     this._pathLen = path.length;
-    this._growth = [];
-    this._samples = target ? [{ t: this._arrived, pose: target, route: [], onPath: false }] : [];
+    this._samples = target ? [{ t: this._arrived, pose: target, route: [], onPath: false, anchor: pathAnchor(path) }] : [];
     this._cutKey = "";
+    this._cut = -1;
     this._setTrail(path, path.length / 2 - 1, `snap:${this._mapVersion}`);
     this._tail = [];
   }
@@ -216,8 +213,11 @@ export class MqttVacuumCard extends LitElement {
   private _setTrail(path: number[], upto: number, key: string) {
     if (key === this._cutKey && this._trail) return;
     this._cutKey = key;
-    if (upto < 0) upto = path.length / 2 - 1; // no match: show the whole path rather than none
-    this._trail = this._view && upto >= 1 ? this._view.trailPath(path, upto) : null;
+    // not found: keep the last cut rather than jump to showing the whole path (that's the part
+    // ahead of the robot too) and back
+    if (upto < 0) upto = this._cut >= 0 && this._cut < path.length / 2 ? this._cut : path.length / 2 - 1;
+    this._cut = upto;
+    this._trail = this._view && upto >= 1 ? this._view.trailPath(path, upto, this._pathBreaks) : null;
     this._trailEnd = upto >= 0 ? [path[2 * upto], path[2 * upto + 1]] : null;
   }
 
@@ -226,7 +226,6 @@ export class MqttVacuumCard extends LitElement {
     const path = this._pathPoints();
     const last = this._samples[this._samples.length - 1];
     const shrunk = path.length < this._pathLen * 0.5; // a new run started, the path was cleared
-    this._growth = [...this._growth.slice(-3), Math.max(0, (path.length - this._pathLen) / 2)];
     this._pathLen = path.length;
     if (
       !target ||
@@ -244,13 +243,18 @@ export class MqttVacuumCard extends LitElement {
       this._cutKey = ""; // same spot, but the path may have changed: redraw it
       return;
     }
-    // the way it drove since the last position: the path points after the one nearest to it
-    const k = this._nearestOnPath(path, last.pose.x, last.pose.y);
+    // the way it drove since the last position: the path it added since then. None added (on its way
+    // home, say, which isn't recorded): straight there.
+    const k = findAnchor(path, last.anchor);
     const route: [number, number][] = [];
-    if (k >= 0) for (let j = k + 1; j < path.length / 2; j++) route.push([path[2 * j], path[2 * j + 1]]);
+    if (k >= 0) {
+      for (let j = k + 1; j < path.length / 2; j++) {
+        if (this._pathBreaks.has(j)) route.length = 0; // moved without recording: start from there
+        route.push([path[2 * j], path[2 * j + 1]]);
+      }
+    }
+    let onPath = route.length > 0;
     route.push([target.x, target.y]);
-    // a wrong match would send it racing along old parts of the path: go straight there instead
-    let onPath = k >= 0;
     if (!plausibleRoute(last.pose.x, last.pose.y, route)) {
       route.splice(0, route.length - 1);
       onPath = false;
@@ -261,7 +265,7 @@ export class MqttVacuumCard extends LitElement {
     // crawl. Space them by the usual gap instead, staying close to when they really arrived.
     const avg = this._gaps.reduce((x, y) => x + y, 0) / this._gaps.length;
     const t = Math.max(now - avg * 0.5, Math.min(now + avg * 0.5, last.t + avg));
-    this._samples = [...this._samples.slice(-8), { t, pose: target, route, onPath }];
+    this._samples = [...this._samples.slice(-8), { t, pose: target, route, onPath, anchor: pathAnchor(path) }];
     this._cutKey = "";
     if (!this._raf) {
       this._lastFrame = 0;
@@ -287,7 +291,7 @@ export class MqttVacuumCard extends LitElement {
       // caught up with the newest position (i = -1), or still before the first one (i = 0)
       const s0 = i === 0 ? ss[0] : ss[ss.length - 1];
       pose = { ...s0.pose };
-      const upto = i === 0 ? this._nearestOnPath(path, s0.pose.x, s0.pose.y) : path.length / 2 - 1;
+      const upto = i === 0 ? findAnchor(path, s0.anchor) : path.length / 2 - 1;
       this._setTrail(path, upto, `${this._mapVersion}:${i}:${s0.t}`);
       this._tail = [];
     } else {
@@ -307,8 +311,8 @@ export class MqttVacuumCard extends LitElement {
       const y = p0[1] + (p1[1] - p0[1]) * f;
       if (Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) > 2) heading = (Math.atan2(p1[1] - p0[1], p1[0] - p0[0]) * 180) / Math.PI + 90;
       pose = { x, y, angle: b.pose.angle };
-      // the line behind: the current path up to where this stretch starts, found by position
-      this._setTrail(path, this._nearestOnPath(path, a.pose.x, a.pose.y), `${this._mapVersion}:${i}:${a.t}`);
+      // the line behind: the current path up to where it ended when a arrived
+      this._setTrail(path, findAnchor(path, a.anchor), `${this._mapVersion}:${i}:${a.t}`);
       // the bit of line from there up to the robot, only where it really drove along its path
       this._tail = b.onPath ? [...pts.slice(0, j), [x, y]] : [];
     }

@@ -42,3 +42,29 @@ export function plausibleRoute(x: number, y: number, pts: [number, number][]): b
   const straight = Math.hypot(tx - x, ty - y);
   return routeLength(x, y, pts) <= straight * 2 + 150;
 }
+
+/** The last few points of a path: where it ended at one moment, to find that spot again later. */
+export function pathAnchor(path: number[]): number[] {
+  return path.slice(Math.max(0, path.length - 8));
+}
+
+/**
+ * Where a path ended when `anchor` was taken, as an index into the current path: found by the exact
+ * points, not by counting, as the robot thins out older parts of its path (shifting the indexes) and
+ * the last point Valetudo adds is the robot's own position, which isn't kept. -1: not found.
+ */
+export function findAnchor(path: number[], anchor: number[]): number {
+  const n = path.length / 2;
+  const m = anchor.length / 2;
+  const stop = Math.max(0, n - 4000);
+  for (let a = m - 1; a >= 0; a--) {
+    const ax = anchor[2 * a];
+    const ay = anchor[2 * a + 1];
+    for (let i = n - 1; i >= stop; i--) {
+      if (Math.abs(path[2 * i] - ax) <= 1 && Math.abs(path[2 * i + 1] - ay) <= 1) {
+        return Math.min(n - 1, i + (m - 1 - a)); // the points that came after it then
+      }
+    }
+  }
+  return -1;
+}

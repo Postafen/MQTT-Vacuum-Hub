@@ -426,15 +426,15 @@ export class MapView {
   }
 
   /** The robot's path up to (and including) point `upto`, in map pixels, for the robot layer. */
-  trailPath(points: number[], upto: number): Path2D {
+  trailPath(points: number[], upto: number, breaks?: Set<number>): Path2D {
     const ps = this.pixelSize;
     const path = new Path2D();
     const n = Math.min(points.length / 2, upto + 1);
     for (let i = 0; i < n; i++) {
       const x = points[2 * i] / ps;
       const y = points[2 * i + 1] / ps;
-      if (i) path.lineTo(x, y);
-      else path.moveTo(x, y);
+      if (i && !breaks?.has(i)) path.lineTo(x, y);
+      else path.moveTo(x, y); // a new stretch: it moved here without recording
     }
     return path;
   }
