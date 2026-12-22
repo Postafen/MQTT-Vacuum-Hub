@@ -73,8 +73,8 @@ def test_map_and_segments():
     assert robot["angle"] == 90
 
     # the segments topic wins over names taken from the map
-    assert s.handle_message("MapData/segments", json.dumps({"16": "Kök", "17": "Vardagsrum"}).encode()) == {"segments"}
-    assert s.segments["16"] == "Kök"
+    assert s.handle_message("MapData/segments", json.dumps({"16": "Küche", "17": "Salon"}).encode()) == {"segments"}
+    assert s.segments["16"] == "Küche"
 
 
 def test_bad_map_is_ignored():
