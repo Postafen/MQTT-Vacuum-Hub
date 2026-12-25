@@ -179,3 +179,17 @@ async def test_rooms_can_be_fixed_in_the_repair(hass, robot_entry, mqtt_mock):
     assert entry.options["areas"] == {"30": kitchen.id}
     assert sorted(entry.options["known_segments"]) == ["17", "30"]
     assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None
+
+
+async def test_area_icon_change_reaches_the_card(hass, robot_entry, hass_ws_client):
+    from homeassistant.helpers import area_registry as ar
+
+    entry, kitchen = robot_entry
+    client = await hass_ws_client(hass)
+    await client.send_json({"id": 1, "type": f"{DOMAIN}/subscribe", "entry_id": entry.entry_id})
+    assert (await client.receive_json())["success"]
+    await client.receive_json()  # the first info, state and map
+    ar.async_get(hass).async_update(kitchen.id, icon="mdi:silverware-fork-knife")
+    await hass.async_block_till_done()
+    msg = await client.receive_json()
+    assert msg["event"]["info"]["area_icons"]["16"] == "mdi:silverware-fork-knife"

@@ -7,6 +7,7 @@ from typing import Any
 import voluptuous as vol
 
 from homeassistant.components import websocket_api
+from homeassistant.helpers import area_registry as ar
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
@@ -95,8 +96,16 @@ def ws_subscribe(
     unsub_dispatch = async_dispatcher_connect(hass, SIGNAL_ROBOTS_CHANGED, on_robots_changed)
 
     @callback
+    def on_areas_changed(_event: Any) -> None:
+        # an area renamed or given an icon: the card shows the new name or icon right away
+        send({"info": current["robot"].info()})
+
+    unsub_areas = hass.bus.async_listen(ar.EVENT_AREA_REGISTRY_UPDATED, on_areas_changed)
+
+    @callback
     def unsubscribe() -> None:
         unsub_dispatch()
+        unsub_areas()
         if current["unsub"]:
             current["unsub"]()
 
