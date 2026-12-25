@@ -278,9 +278,19 @@ class Scheduler:
             stats = robot.state.summary()["current"]
             ended["area"] = round((stats.get("area") or 0) / 10000)
             ended["minutes"] = round((stats.get("time") or 0) / 60)
-            cleaned = [seg for seg, share in (robot.room_coverage(fresh=True) or {}).items() if share >= CLEANED_SHARE]
+            coverage = robot.room_coverage(fresh=True) or {}
+            order = lambda x: (len(x), x)  # noqa: E731 - room ids in number order
+            cleaned = [seg for seg, share in coverage.items() if share >= CLEANED_SHARE]
             if cleaned:
-                ended["cleaned"] = sorted(cleaned, key=lambda x: (len(x), x))
+                ended["cleaned"] = sorted(cleaned, key=order)
+            # rooms it was meant to clean but never got into (a closed door, a blocked doorway);
+            # a whole-home run was meant for every room
+            if coverage and ended["state"] == "done":
+                meant = [str(r) for r in (ended.get("rooms") or list(robot.state.segments))]
+                missed = [r for r in meant if coverage.get(r, 0) < MISSED_BELOW]
+                if missed:
+                    ended["state"] = "partial"
+                    ended["missed"] = sorted(missed, key=order)
         if ended or len(self.manual.entries) != before:
             self.data["manual"] = self.manual.entries
             self._changed()

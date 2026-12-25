@@ -496,7 +496,6 @@ export class MqttScheduleCard extends LitElement {
     const sel = d.calendar.find((c) => c.date === day);
     const items = (sel?.items ?? []).filter((i) => this._visible(i));
     // as tall as the busiest day, so the box doesn't change size as you tap between days
-    const rows = Math.max(1, ...d.calendar.map((c) => c.items.filter((i) => this._visible(i)).length));
     return html`
       <div class="cal ${d.auto ? "" : "dim"}">
         <div class="grid">
@@ -524,7 +523,7 @@ export class MqttScheduleCard extends LitElement {
           <span><ha-icon class="mark-icon" icon="mdi:alert" style="color:var(--warning-color, #ffa600)"></ha-icon>Missed</span>
           <span><span class="dot" style="background:${MANUAL_COLOR};border-color:${MANUAL_COLOR}"></span>By hand</span>
         </div>
-        <div class="dayinfo" style="--rows:${rows}">
+        <div class="dayinfo">
           <div class="dayinfo-title">${dayName(day, d.today)}</div>
           ${items.length
             ? items.map((it) => {
@@ -622,7 +621,7 @@ export class MqttScheduleCard extends LitElement {
   /** Cleaning started by hand: shown in the day list, but it has nothing to skip. */
   private _renderManualItem(it: DayItem) {
     const robot = it.robot ? this._robot(it.robot) : undefined;
-    const bad = it.status === "error";
+    const bad = it.status === "error" || it.status === "partial";
     return html`<div class="item">
       <span class="dot solid" style="background:${MANUAL_COLOR};border-color:${MANUAL_COLOR}"></span>
       <span class="grow">
@@ -1502,7 +1501,6 @@ export class MqttScheduleCard extends LitElement {
       margin-left: 4px;
     }
     .dayinfo {
-      min-height: calc(28px + var(--rows, 1) * 46px);
       box-sizing: border-box;
       background: var(--mvh-fill);
       border-radius: 10px;
@@ -1531,12 +1529,13 @@ export class MqttScheduleCard extends LitElement {
     }
     .st small {
       font-size: 11px;
+      color: var(--secondary-text-color);
     }
     .st.bad {
       color: var(--mvh-warn);
     }
     .st.ok {
-      color: var(--success-color, #43a047);
+      color: var(--primary-text-color);
     }
     hr.divider {
       border: 0;

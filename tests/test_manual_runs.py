@@ -69,3 +69,24 @@ async def test_run_now_is_the_plans_run(hass: HomeAssistant, setup, mqtt_mock): 
     today = next(d for d in sched.snapshot()["calendar"] if d["date"] == THURSDAY)
     assert not any(i.get("manual") for i in today["items"])
     assert any(i["plan"] == plan["id"] for i in today["items"])
+
+
+async def test_hand_run_notes_rooms_it_couldnt_reach(hass: HomeAssistant, setup, mqtt_mock):  # noqa: F811
+    from pytest_homeassistant_custom_component.common import async_fire_mqtt_message
+
+    from .conftest import KITCHEN_LANES, map_payload
+
+    sched, entry, _ = setup
+    robot = hass.data[DOMAIN][entry.entry_id]
+    await robot.async_command("operation", {"operation": "START"})  # whole home, from the card
+    status(hass, "cleaning")
+    await hass.async_block_till_done()
+    async_fire_mqtt_message(hass, f"{BASE}/MapData/map-data", map_payload(KITCHEN_LANES))
+    await hass.async_block_till_done()
+    status(hass, "docked")
+    await hass.async_block_till_done()
+    today = next(d for d in sched.snapshot()["calendar"] if d["date"] == THURSDAY)
+    item = next(i for i in today["items"] if i.get("manual"))
+    assert item["status"] == "partial"
+    assert item["detail"].startswith("Kitchen")
+    assert "Couldn't reach Living room" in item["detail"]

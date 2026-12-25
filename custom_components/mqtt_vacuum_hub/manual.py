@@ -87,7 +87,9 @@ class ManualRuns:
                 parts.append(_join([rooms.get(str(s), str(s)) for s in covered]))
             if e.get("area"):
                 parts.append(f"{e['area']} m²")
-            status = {"running": "running", "done": "done", "error": "error"}[e["state"]]
+            if e.get("missed"):
+                parts.append("Couldn't reach " + _join([rooms.get(str(s), str(s)) for s in e["missed"]]))
+            status = {"running": "running", "done": "done", "partial": "partial", "error": "error"}[e["state"]]
             items.append(
                 {
                     "plan": manual_id(e),
