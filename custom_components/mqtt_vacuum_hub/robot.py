@@ -239,7 +239,8 @@ class Robot:
                 self.hass,
                 DOMAIN,
                 self.issue_id,
-                is_fixable=False,
+                is_fixable=True,
+                data={"entry_id": self.entry_id},
                 severity=ir.IssueSeverity.WARNING,
                 translation_key="rooms_changed",
                 translation_placeholders={

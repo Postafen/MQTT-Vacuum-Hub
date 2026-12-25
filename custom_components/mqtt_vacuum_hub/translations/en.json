@@ -126,7 +126,24 @@
   "issues": {
     "rooms_changed": {
       "title": "Rooms changed on {name}",
-      "description": "The robot's map now has {added} new room(s), and {removed} linked room(s) are gone, for example after rooms were split or merged in Valetudo. Go to Settings › Devices & services › MQTT Vacuum Hub, open {name} and choose **Configure** to link the rooms again. The card already shows the new rooms."
+      "fix_flow": {
+        "step": {
+          "rooms": {
+            "title": "Link the rooms on {name} again",
+            "description": "The robot's map has changed, for example after rooms were split or merged in Valetudo. Pick the Home Assistant area for each room. Links to rooms that still exist are kept. The number after each room is its ID on the robot's map.",
+            "data": {
+              "rename_segments": "Rename the rooms on the robot to the area names"
+            },
+            "data_description": {
+              "rename_segments": "Changes the room names in Valetudo itself, so its app and the map show the same names as Home Assistant. Only rooms you linked are renamed."
+            }
+          }
+        },
+        "abort": {
+          "no_rooms": "The robot hasn't published any rooms yet. Let it finish a map first.",
+          "robot_gone": "This robot is no longer set up."
+        }
+      }
     }
   }
 }

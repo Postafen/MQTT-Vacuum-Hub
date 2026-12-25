@@ -150,3 +150,32 @@ async def test_room_changes_raise_repair_and_skip_missing_rooms(hass, robot_entr
     )
     await hass.async_block_till_done()
     assert issues.async_get_issue(DOMAIN, issue_id) is None
+
+
+async def test_rooms_can_be_fixed_in_the_repair(hass, robot_entry, mqtt_mock):
+    from homeassistant.helpers import issue_registry as ir
+
+    from custom_components.mqtt_vacuum_hub.repairs import async_create_fix_flow
+
+    entry, kitchen = robot_entry
+    issue_id = f"rooms_changed_{entry.entry_id}"
+    async_fire_mqtt_message(hass, f"{BASE}/MapData/segments", json.dumps({"17": "Living room", "30": "Room 30"}))
+    await hass.async_block_till_done()
+    issue = ir.async_get(hass).async_get_issue(DOMAIN, issue_id)
+    assert issue.is_fixable
+
+    flow = await async_create_fix_flow(hass, issue_id, issue.data)
+    flow.hass = hass
+    flow.issue_id = issue_id
+    flow.handler = DOMAIN
+    flow.flow_id = "test"
+    result = await flow.async_step_init()
+    assert result["type"] == "form" and result["step_id"] == "rooms"
+    room30 = next(k for k, seg in flow._keys.items() if seg == "30")
+    result = await flow.async_step_rooms({room30: kitchen.id})
+    assert result["type"] == "create_entry"
+    await hass.async_block_till_done()
+
+    assert entry.options["areas"] == {"30": kitchen.id}
+    assert sorted(entry.options["known_segments"]) == ["17", "30"]
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None
