@@ -51,6 +51,7 @@ animations: true            # optional: status badges, the gliding robot and roo
 seasonal_decor: true        # optional: a seasonal surprise for the robot now and then
 camera_entity: camera.hallway # optional: adds a camera view with a joystick for driving by hand
 room_icons: false           # optional: show rooms linked to an area as that area's icon instead of its name
+map_shape: same             # optional: same (every card the same size, the default) or fit (shaped like this map)
 ```
 
 All options can also be set in the card's visual editor.

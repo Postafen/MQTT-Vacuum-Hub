@@ -92,6 +92,7 @@ export interface VacuumCardConfig {
   mirror_x?: boolean;
   mirror_y?: boolean;
   animations?: boolean; // status badges on the robot and dock, default on
+  map_shape?: "same" | "fit"; // same: every card's map the same shape (default); fit: shaped like the map
   seasonal_decor?: boolean; // Santa hat in December, pumpkin in October, default on
   camera_entity?: string;
   room_icons?: boolean;

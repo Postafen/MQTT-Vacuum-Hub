@@ -9,6 +9,7 @@ const LABELS: Record<string, string> = {
   mirror_y: "Mirror up–down",
   animations: "Animations: status badges, gliding robot, room glow, sparkles and bubbles",
   seasonal_decor: "Seasonal decor",
+  map_shape: "Map size",
   room_icons: "Show rooms as their Home Assistant area icon instead of their name",
   camera_entity: "Camera (optional, adds a camera view with a joystick)",
 };
@@ -74,6 +75,18 @@ export class MqttVacuumCardEditor extends LitElement {
           { name: "mirror_y", selector: { boolean: {} } },
         ],
       },
+      {
+        name: "map_shape",
+        selector: {
+          select: {
+            mode: "dropdown",
+            options: [
+              { value: "same", label: "Same on every card" },
+              { value: "fit", label: "Fit this map's shape" },
+            ],
+          },
+        },
+      },
       { name: "camera_entity", selector: { entity: { domain: "camera" } } },
       { name: "animations", selector: { boolean: {} } },
       { name: "seasonal_decor", selector: { boolean: {} } },
@@ -82,7 +95,7 @@ export class MqttVacuumCardEditor extends LitElement {
     return html`
       <ha-form
         .hass=${this.hass}
-        .data=${{ ...this._config, rotate: String(this._config.rotate ?? 0), animations: this._config.animations !== false, seasonal_decor: this._config.seasonal_decor !== false }}
+        .data=${{ ...this._config, rotate: String(this._config.rotate ?? 0), animations: this._config.animations !== false, seasonal_decor: this._config.seasonal_decor !== false, map_shape: this._config.map_shape ?? "same" }}
         .schema=${schema}
         .computeLabel=${(s: { name: string }) => LABELS[s.name] ?? s.name}
         @value-changed=${this._changed}
@@ -101,6 +114,7 @@ export class MqttVacuumCardEditor extends LitElement {
     for (const k of ["title", "mirror_x", "mirror_y", "camera_entity", "room_icons"]) if (!raw[k]) delete raw[k];
     if (raw.animations !== false) delete raw.animations; // on is the default
     if (raw.seasonal_decor !== false) delete raw.seasonal_decor; // on is the default
+    if (raw.map_shape !== "fit") delete raw.map_shape; // the same shape on every card is the default
     const config = raw as unknown as VacuumCardConfig;
     this.dispatchEvent(new CustomEvent("config-changed", { detail: { config }, bubbles: true, composed: true }));
   }

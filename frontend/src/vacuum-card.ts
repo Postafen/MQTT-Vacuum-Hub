@@ -10,6 +10,7 @@ type Mode = "rooms" | "zone" | "goto";
 const OP = "OperationModeControlCapability";
 const FAN = "FanSpeedControlCapability";
 const WATER = "WaterUsageControlCapability";
+const MAP_ASPECT = 1.2; // map height / width, the same on every card unless map_shape is "fit"
 const QUICK_MODES = ["vacuum", "mop", "vacuum_and_mop"];
 const RUNNING = ["cleaning", "moving", "returning"];
 
@@ -866,7 +867,13 @@ export class MqttVacuumCard extends LitElement {
     const modes: [Mode, string, string][] = [["rooms", "Rooms", "MapSegmentationCapability"]];
     if (this._has("ZoneCleaningCapability")) modes.push(["zone", "Zone", "ZoneCleaningCapability"]);
     if (this._has("GoToLocationCapability")) modes.push(["goto", "Go to", "GoToLocationCapability"]);
-    const aspect = this._view ? Math.min(1.25, Math.max(0.5, this._view.aspect)) : 0.7;
+    // the same shape on every card (so cards side by side line up), unless set to fit the map
+    const aspect =
+      this._config?.map_shape === "fit"
+        ? this._view
+          ? Math.min(1.25, Math.max(0.5, this._view.aspect))
+          : 0.7
+        : MAP_ASPECT;
 
     const cam = this._camera();
     const canDrive = !!this._info!.manual_control;
@@ -1070,7 +1077,6 @@ export class MqttVacuumCard extends LitElement {
 
   private _renderLegend() {
     const feats = this._view?.features() ?? [];
-    if (!feats.length) return nothing;
     const LABEL: Record<Feature, string> = {
       no_go_area: "No-go zone",
       no_mop_area: "No-mop zone",
@@ -1326,8 +1332,11 @@ export class MqttVacuumCard extends LitElement {
 
     const fan = s.presets[FAN];
     const water = s.presets[WATER];
+    // no modes to pick (the robot mops whenever its mop is on): suction goes in their place
+    const fanUpFront = quick.length <= 1 && !!fan && fan.options.length > 1 && fan.options.length <= 5;
+    const mop = s.attachments?.mop;
     const optSummary = [
-      fan && this._fan ? `${presetLabel(this._fan)} suction` : null,
+      fan && this._fan && !fanUpFront ? `${presetLabel(this._fan)} suction` : null,
       water && this._water && this._op !== "vacuum" ? `${presetLabel(this._water)} water` : null,
       `${this._iterations}×`,
     ]
@@ -1340,6 +1349,11 @@ export class MqttVacuumCard extends LitElement {
           ${this._selected.length && this._mode === "rooms"
             ? html`<button class="text-btn" @click=${() => (this._selected = [])}>Clear</button>`
             : nothing}
+          ${!quick.length && mop !== undefined && mop !== null
+            ? html`<span class="mop-chip ${mop ? "on" : ""}" title=${mop ? "It mops as it vacuums" : "It only vacuums"}>
+                <ha-icon icon=${mop ? "mdi:water" : "mdi:water-off-outline"}></ha-icon>${mop ? "Mop attached" : "No mop"}
+              </span>`
+            : nothing}
         </div>
         <div class="row">
           ${quick.length > 1
@@ -1348,7 +1362,13 @@ export class MqttVacuumCard extends LitElement {
                   (m) => html`<button class=${this._op === m ? "on" : ""} @click=${() => (this._op = m)}>${presetLabel(m)}</button>`
                 )}
               </div>`
-            : html`<div class="spacer"></div>`}
+            : fanUpFront
+              ? html`<div class="seg inner" aria-label="Suction">
+                  ${fan!.options.map(
+                    (o) => html`<button class=${this._fan === o ? "on" : ""} @click=${() => (this._fan = o)}>${presetLabel(o)}</button>`
+                  )}
+                </div>`
+              : html`<div class="spacer"></div>`}
           <button class="start" ?disabled=${!canStart} @click=${this._start}>
             ${this._label("start", label)}
           </button>
@@ -1370,7 +1390,7 @@ export class MqttVacuumCard extends LitElement {
         </button>
         <div class="options-wrap ${this._optionsOpen ? "open" : ""}" ?inert=${!this._optionsOpen}>
           <div class="options">
-              ${fan ? this._optRow("Suction", fan.options, this._fan, (v) => (this._fan = v)) : nothing}
+              ${fan && !fanUpFront ? this._optRow("Suction", fan.options, this._fan, (v) => (this._fan = v)) : nothing}
               ${water && this._op !== "vacuum"
                 ? this._optRow("Water", water.options, this._water, (v) => (this._water = v))
                 : nothing}
@@ -2222,13 +2242,24 @@ export class MqttVacuumCard extends LitElement {
     }
     .legend {
       display: flex;
-      flex-wrap: wrap;
+      /* one line, kept even with nothing to explain, so every card has the same gap; a long legend
+         scrolls sideways instead of making the card taller */
+      flex-wrap: nowrap;
+      height: 14px;
+      overflow-x: auto;
+      overflow-y: hidden;
+      scrollbar-width: none;
+      white-space: nowrap;
       gap: 4px 14px;
       margin-top: -4px;
       font-size: 11px;
       color: var(--secondary-text-color);
     }
+    .legend::-webkit-scrollbar {
+      display: none;
+    }
     .legend span {
+      flex: none;
       display: inline-flex;
       align-items: center;
       gap: 5px;
@@ -2307,6 +2338,24 @@ export class MqttVacuumCard extends LitElement {
     .summary b {
       font-weight: 500;
       white-space: nowrap;
+    }
+    .summary span.mop-chip {
+      flex: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      align-self: center;
+      padding: 2px 8px 2px 6px;
+      border-radius: 999px;
+      background: var(--mvh-fill);
+      font-size: 11px;
+      overflow: visible;
+    }
+    .mop-chip ha-icon {
+      --mdc-icon-size: 14px;
+    }
+    .mop-chip.on ha-icon {
+      color: var(--primary-color);
     }
     .summary span {
       flex: 1;
