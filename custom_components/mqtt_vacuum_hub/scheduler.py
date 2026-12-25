@@ -485,6 +485,54 @@ class Scheduler:
         days = calendar(parts, **kw)
         return [{"date": d["date"], "items": merge_items(d["items"])} for d in days]
 
+    def cleaning_log(self, limit: int = 20) -> list[dict[str, Any]]:
+        """Every finished cleaning, planned or by hand, newest first: for the Last cleaning sensor."""
+        robots = self._robots()
+        names = {pid: p["name"] for p in self.data["plans"] for pid in [p["id"]] + [part["id"] for part in plan_parts(p)]}
+
+        def robot_name(rid: str | None) -> str | None:
+            r = robots.get(rid or "")
+            return r.name if r else None
+
+        out: list[dict[str, Any]] = []
+        for h in self.data["history"]:
+            if h.get("result") in (SKIPPED, MOVED, MISSED):
+                continue  # nothing was cleaned
+            out.append(
+                {
+                    "date": h.get("date"),
+                    "ended": h.get("ended"),
+                    "plan": names.get(h.get("plan", ""), "Deleted plan"),
+                    "robot": robot_name(h.get("robot")),
+                    "result": h.get("result"),
+                    "detail": h.get("detail") or None,
+                    "area_m2": h.get("area"),
+                    "minutes": h.get("minutes"),
+                }
+            )
+        for e in self.manual.entries:
+            if e["state"] == "running":
+                continue
+            seg_names = {}
+            r = robots.get(e["robot"])
+            if r:
+                seg_names = {seg: r.info()["area_names"].get(seg) or n for seg, n in r.state.segments.items()}
+            rooms = [seg_names.get(str(x), str(x)) for x in (e.get("cleaned") or e.get("rooms") or [])]
+            out.append(
+                {
+                    "date": e.get("date"),
+                    "ended": e.get("ended"),
+                    "plan": "By hand",
+                    "robot": robot_name(e["robot"]),
+                    "result": e["state"],
+                    "detail": ", ".join(rooms) or None,
+                    "area_m2": e.get("area"),
+                    "minutes": e.get("minutes"),
+                }
+            )
+        out.sort(key=lambda x: (x.get("ended") or x.get("date") or ""), reverse=True)
+        return out[:limit]
+
     def _with_manual(self, days: list[dict[str, Any]], robots: dict[str, Robot]) -> list[dict[str, Any]]:
         """Add the cleaning started by hand to the calendar days."""
         names = {
@@ -845,7 +893,9 @@ class Scheduler:
         self.data["history"].append(
             {
                 "plan": plan["id"],
+                "robot": plan.get("robot"),
                 "date": run["date"],
+                "ended": dt_util.now().isoformat(),
                 "result": result,
                 "detail": detail,
                 "area": run.get("area"),

@@ -77,6 +77,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _stop)
     # one Auto cleaning switch for the whole schedule (it isn't tied to one robot)
     hass.async_create_task(discovery.async_load_platform(hass, Platform.SWITCH, DOMAIN, {}, config))
+    hass.async_create_task(discovery.async_load_platform(hass, Platform.SENSOR, DOMAIN, {}, config))
 
     async def clean_area(call: ServiceCall) -> None:
         params = {k: v for k, v in call.data.items() if k != "area_id"}
