@@ -965,9 +965,12 @@ export class MqttVacuumCard extends LitElement {
         return "manual";
       case "moving":
         return "moving";
-      case "docked":
-        if (s.battery_status === "charging" && (s.battery ?? 100) < 100) return "charging";
-        return "sleeping";
+      case "docked": {
+        // charging until full; then it rests. Some robots (Dreame, Mova) report the battery
+        // status as "none" most of the time, so on the dock below 100% counts as charging.
+        const full = (s.battery ?? 100) >= 100 || s.battery_status === "charged";
+        return full ? "sleeping" : "charging";
+      }
     }
     return null;
   }
@@ -2040,7 +2043,10 @@ export class MqttVacuumCard extends LitElement {
     }
     .badge.charging {
       color: var(--warning-color, #ffa600);
-      animation: pulse 1.4s ease-in-out infinite;
+    }
+    .badge.charging ha-icon {
+      --mdc-icon-size: 16px;
+      animation: zap 2.4s ease-in-out infinite;
     }
     .badge.sleeping {
       color: var(--primary-text-color);
@@ -2131,6 +2137,34 @@ export class MqttVacuumCard extends LitElement {
     @keyframes pulse {
       50% {
         transform: scale(1.25);
+      }
+    }
+    /* a small bolt that flickers on twice, like a spark, then glows softly */
+    @keyframes zap {
+      0%,
+      100% {
+        opacity: 0.55;
+        transform: scale(0.9);
+        filter: none;
+      }
+      8% {
+        opacity: 1;
+        transform: scale(1.15) rotate(-6deg);
+        filter: drop-shadow(0 0 3px currentColor);
+      }
+      13% {
+        opacity: 0.45;
+        transform: scale(0.95);
+      }
+      18% {
+        opacity: 1;
+        transform: scale(1.1) rotate(4deg);
+        filter: drop-shadow(0 0 4px currentColor);
+      }
+      40% {
+        opacity: 0.85;
+        transform: scale(1);
+        filter: drop-shadow(0 0 1px currentColor);
       }
     }
     @keyframes zzz {

@@ -83,7 +83,7 @@ function Me(c,s,t){let e=0,i=c,n=s;for(let[o,r]of t)e+=Math.hypot(o-i,r-n),i=o,n
       ${n.missing&&!o?d`<div class="cam-note">Camera ${this._config.camera_entity} is unavailable, showing the map.</div>`:f}
       ${a?f:this._renderLegend()}
       ${a&&this._info.manual_control?this._renderJoystick():this._renderStartBar()} ${this._renderTiles()}
-    `}_robotBadge(){let t=this._state;switch(t.status){case"cleaning":{let e=t.presets[Ct]?.value??"vacuum";return e==="mop"?"mop":e==="vacuum_and_mop"||e==="vacuum_then_mop"?"both":"vacuum"}case"returning":return"returning";case"paused":return"paused";case"error":return"error";case"manual_control":return"manual";case"moving":return"moving";case"docked":return t.battery_status==="charging"&&(t.battery??100)<100?"charging":"sleeping"}return null}_dockBadge(){switch(this._state.dock_status){case"emptying":return"emptying";case"cleaning":return"washing";case"drying":return"drying";case"error":return"dock-error"}return null}_renderBadges(){if(this._config?.animations===!1||!this._view||!this._layout||!this._state)return f;let t={charging:"mdi:lightning-bolt",vacuum:"mdi:fan",mop:"mdi:water",returning:"mdi:home-import-outline",paused:"mdi:pause",error:"mdi:alert",manual:"mdi:gamepad-variant-outline",moving:"mdi:navigation-variant",emptying:"mdi:arrow-collapse-down",washing:"mdi:water",drying:"mdi:heat-wave","dock-error":"mdi:alert"},e={charging:"Charging",sleeping:"Resting",vacuum:"Vacuuming",mop:"Mopping",both:"Vacuuming and mopping",returning:"Going home",paused:"Paused",error:"Error",manual:"Manual control",moving:"Moving",emptying:"Emptying dustbin",washing:"Washing mops",drying:"Drying mops","dock-error":"Dock error"},i=(p,h,u)=>{let _=p==="sleeping"?d`<span class="z z1">z</span><span class="z z2">z</span><span class="z z3">Z</span>`:p==="both"?d`<ha-icon class="i-vacuum" icon="mdi:fan"></ha-icon><ha-icon class="i-drop" icon="mdi:water"></ha-icon>`:p==="washing"?d`<ha-icon icon="mdi:water"></ha-icon><span class="bubble b1"></span><span class="bubble b2"></span>`:d`<ha-icon icon=${t[p]}></ha-icon>`,[x,w]=this._layout.split("x").map(Number),v=u==="left"?h[0]-24:h[0]-2,S=h[1]-29;return v=Math.max(4,Math.min(x-30,v)),S<4&&(S=h[1]+8),S=Math.min(w-30,S),d`<div
+    `}_robotBadge(){let t=this._state;switch(t.status){case"cleaning":{let e=t.presets[Ct]?.value??"vacuum";return e==="mop"?"mop":e==="vacuum_and_mop"||e==="vacuum_then_mop"?"both":"vacuum"}case"returning":return"returning";case"paused":return"paused";case"error":return"error";case"manual_control":return"manual";case"moving":return"moving";case"docked":return(t.battery??100)>=100||t.battery_status==="charged"?"sleeping":"charging"}return null}_dockBadge(){switch(this._state.dock_status){case"emptying":return"emptying";case"cleaning":return"washing";case"drying":return"drying";case"error":return"dock-error"}return null}_renderBadges(){if(this._config?.animations===!1||!this._view||!this._layout||!this._state)return f;let t={charging:"mdi:lightning-bolt",vacuum:"mdi:fan",mop:"mdi:water",returning:"mdi:home-import-outline",paused:"mdi:pause",error:"mdi:alert",manual:"mdi:gamepad-variant-outline",moving:"mdi:navigation-variant",emptying:"mdi:arrow-collapse-down",washing:"mdi:water",drying:"mdi:heat-wave","dock-error":"mdi:alert"},e={charging:"Charging",sleeping:"Resting",vacuum:"Vacuuming",mop:"Mopping",both:"Vacuuming and mopping",returning:"Going home",paused:"Paused",error:"Error",manual:"Manual control",moving:"Moving",emptying:"Emptying dustbin",washing:"Washing mops",drying:"Drying mops","dock-error":"Dock error"},i=(p,h,u)=>{let _=p==="sleeping"?d`<span class="z z1">z</span><span class="z z2">z</span><span class="z z3">Z</span>`:p==="both"?d`<ha-icon class="i-vacuum" icon="mdi:fan"></ha-icon><ha-icon class="i-drop" icon="mdi:water"></ha-icon>`:p==="washing"?d`<ha-icon icon="mdi:water"></ha-icon><span class="bubble b1"></span><span class="bubble b2"></span>`:d`<ha-icon icon=${t[p]}></ha-icon>`,[x,w]=this._layout.split("x").map(Number),v=u==="left"?h[0]-24:h[0]-2,S=h[1]-29;return v=Math.max(4,Math.min(x-30,v)),S<4&&(S=h[1]+8),S=Math.min(w-30,S),d`<div
         class="badge ${p} ${u==="left"?"on-robot":""}"
         style="left:${v}px;top:${S}px"
         role="img"
@@ -660,7 +660,10 @@ function Me(c,s,t){let e=0,i=c,n=s;for(let[o,r]of t)e+=Math.hypot(o-i,r-n),i=o,n
     }
     .badge.charging {
       color: var(--warning-color, #ffa600);
-      animation: pulse 1.4s ease-in-out infinite;
+    }
+    .badge.charging ha-icon {
+      --mdc-icon-size: 16px;
+      animation: zap 2.4s ease-in-out infinite;
     }
     .badge.sleeping {
       color: var(--primary-text-color);
@@ -751,6 +754,34 @@ function Me(c,s,t){let e=0,i=c,n=s;for(let[o,r]of t)e+=Math.hypot(o-i,r-n),i=o,n
     @keyframes pulse {
       50% {
         transform: scale(1.25);
+      }
+    }
+    /* a small bolt that flickers on twice, like a spark, then glows softly */
+    @keyframes zap {
+      0%,
+      100% {
+        opacity: 0.55;
+        transform: scale(0.9);
+        filter: none;
+      }
+      8% {
+        opacity: 1;
+        transform: scale(1.15) rotate(-6deg);
+        filter: drop-shadow(0 0 3px currentColor);
+      }
+      13% {
+        opacity: 0.45;
+        transform: scale(0.95);
+      }
+      18% {
+        opacity: 1;
+        transform: scale(1.1) rotate(4deg);
+        filter: drop-shadow(0 0 4px currentColor);
+      }
+      40% {
+        opacity: 0.85;
+        transform: scale(1);
+        filter: drop-shadow(0 0 1px currentColor);
       }
     }
     @keyframes zzz {
