@@ -9,7 +9,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers import issue_registry as ir
 
-from .config_flow import _fetch_segments, _rename_segments, _rooms_schema
+from .config_flow import _fetch_segments, _rename_segments, _rooms_schema, suggested_links
 from .const import CONF_AREAS, CONF_HOST, CONF_IDENTIFIER, CONF_KNOWN_SEGMENTS, CONF_PREFIX, CONF_RENAME_SEGMENTS, DOMAIN
 
 
@@ -49,8 +49,8 @@ class RoomsChangedFlow(RepairsFlow):
             # every room on the map is known now; if the map changes again, a new notice comes
             ir.async_delete_issue(self.hass, DOMAIN, self.issue_id)
             return self.async_create_entry(data={})
-        # keep the links that still point at rooms on the map; new rooms start empty
-        current = {seg: area for seg, area in entry.options.get(CONF_AREAS, {}).items() if seg in self._segments}
+        # links that still point at rooms on the map, and new rooms matched to areas by name
+        current = suggested_links(self.hass, self._segments, dict(entry.options.get(CONF_AREAS, {})))
         schema, self._keys = _rooms_schema(self._segments, current, can_rename=bool(host), rename=False)
         return self.async_show_form(step_id="rooms", data_schema=schema, description_placeholders={"name": entry.title})
 

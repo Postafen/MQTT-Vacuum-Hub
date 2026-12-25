@@ -193,3 +193,28 @@ async def test_area_icon_change_reaches_the_card(hass, robot_entry, hass_ws_clie
     await hass.async_block_till_done()
     msg = await client.receive_json()
     assert msg["event"]["info"]["area_icons"]["16"] == "mdi:silverware-fork-knife"
+
+
+async def test_split_room_links_again_by_name(hass, robot_entry, mqtt_mock):
+    """After a split the kitchen has a new ID but keeps its name: the fix form links it already."""
+    from homeassistant.helpers import issue_registry as ir
+
+    from custom_components.mqtt_vacuum_hub.repairs import async_create_fix_flow
+
+    entry, kitchen = robot_entry
+    issue_id = f"rooms_changed_{entry.entry_id}"
+    async_fire_mqtt_message(
+        hass, f"{BASE}/MapData/segments", json.dumps({"17": "Living room", "31": "Kitchen", "32": "Room 32"})
+    )
+    await hass.async_block_till_done()
+    issue = ir.async_get(hass).async_get_issue(DOMAIN, issue_id)
+    flow = await async_create_fix_flow(hass, issue_id, issue.data)
+    flow.hass, flow.issue_id, flow.handler, flow.flow_id = hass, issue_id, DOMAIN, "test"
+    result = await flow.async_step_init()
+    prefilled = {
+        flow._keys[str(k)]: (k.description or {}).get("suggested_value")
+        for k in result["data_schema"].schema
+        if str(k) in flow._keys
+    }
+    assert prefilled["31"] == kitchen.id
+    assert prefilled["32"] is None

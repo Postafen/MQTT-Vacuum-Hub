@@ -92,6 +92,19 @@ def _area_names(hass: HomeAssistant) -> dict[str, str]:
     return {a.id: a.name for a in ar.async_get(hass).async_list_areas()}
 
 
+def suggested_links(hass: HomeAssistant, segments: dict[str, str], existing: dict[str, str]) -> dict[str, str]:
+    """The links to show in the room form: the ones that still point at rooms on the map, and for
+    rooms without one, the area with the same name. After a room is split or merged in Valetudo its
+    pieces get new IDs, but keep their names (often area names written there by "Rename the
+    rooms"), so they link up again without picking each one by hand."""
+    links = {seg: area for seg, area in existing.items() if seg in segments}
+    known = set(_area_names(hass))
+    links = {seg: area for seg, area in links.items() if area in known}
+    for seg, area in match_segments_to_areas(segments, _area_names(hass)).items():
+        links.setdefault(seg, area)
+    return links
+
+
 def _rooms_schema(
     segments: dict[str, str], current: dict[str, str], can_rename: bool, rename: bool
 ) -> tuple[vol.Schema, dict[str, str]]:
@@ -348,9 +361,7 @@ class MqttVacuumHubOptionsFlow(OptionsFlow):
                 }
             )
 
-        current = dict(self.config_entry.options.get(CONF_AREAS, {}))
-        if not current:
-            current = match_segments_to_areas(self._segments, _area_names(self.hass))
+        current = suggested_links(self.hass, self._segments, dict(self.config_entry.options.get(CONF_AREAS, {})))
         schema, self._keys = _rooms_schema(
             self._segments, current, can_rename=bool(host), rename=False
         )
