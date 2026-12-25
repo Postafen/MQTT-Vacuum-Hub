@@ -10,6 +10,8 @@ type Mode = "rooms" | "zone" | "goto";
 const OP = "OperationModeControlCapability";
 const FAN = "FanSpeedControlCapability";
 const WATER = "WaterUsageControlCapability";
+// shorter preset names where space is tight (the suction choices next to Start)
+const SHORT_PRESET: Record<string, string> = { medium: "Med", turbo: "Turbo", max_plus: "Max+" };
 const MAP_ASPECT = 1.2; // map height / width, the same on every card unless map_shape is "fit"
 const QUICK_MODES = ["vacuum", "mop", "vacuum_and_mop"];
 const RUNNING = ["cleaning", "moving", "returning"];
@@ -506,7 +508,9 @@ export class MqttVacuumCard extends LitElement {
         const op = p[OP]?.value ?? undefined;
         this._thenMop = op === "vacuum_then_mop";
         this._op = op === "vacuum_then_mop" ? "vacuum_and_mop" : op;
-        this._fan = p[FAN]?.value ?? undefined;
+        // "off" isn't offered for a run: start from the lowest real suction instead
+        const fanNow = p[FAN]?.value ?? undefined;
+        this._fan = fanNow === "off" ? p[FAN]?.options.find((o) => o !== "off") : fanNow;
         this._water = p[WATER]?.value ?? undefined;
       }
     }
@@ -1336,11 +1340,13 @@ export class MqttVacuumCard extends LitElement {
     const fan = s.presets[FAN];
     const water = s.presets[WATER];
     // no modes to pick (the robot mops whenever its mop is on): suction goes in their place
-    const fanUpFront = quick.length <= 1 && !!fan && fan.options.length > 1 && fan.options.length <= 5;
+    // "off" is left out: a run with the suction off makes no sense. Only four fit next to Start.
+    const fanQuick = (fan?.options ?? []).filter((o) => o !== "off");
+    const fanUpFront = quick.length <= 1 && fanQuick.length > 1 && fanQuick.length <= 4;
     const mop = s.attachments?.mop;
     const optSummary = [
       fan && this._fan && !fanUpFront ? `${presetLabel(this._fan)} suction` : null,
-      water && this._water && this._op !== "vacuum" ? `${presetLabel(this._water)} water` : null,
+      water && this._water && this._op !== "vacuum" && mop !== false ? `${presetLabel(this._water)} water` : null,
       `${this._iterations}×`,
     ]
       .filter(Boolean)
@@ -1367,12 +1373,14 @@ export class MqttVacuumCard extends LitElement {
               </div>`
             : fanUpFront
               ? html`<div class="seg inner" aria-label="Suction">
-                  ${fan!.options.map(
-                    (o) => html`<button class=${this._fan === o ? "on" : ""} @click=${() => (this._fan = o)}>${presetLabel(o)}</button>`
+                  ${fanQuick.map(
+                    (o) => html`<button class=${this._fan === o ? "on" : ""} title=${presetLabel(o)} @click=${() => (this._fan = o)}>
+                      ${SHORT_PRESET[o] ?? presetLabel(o)}
+                    </button>`
                   )}
                 </div>`
               : html`<div class="spacer"></div>`}
-          <button class="start" ?disabled=${!canStart} @click=${this._start}>
+          <button class="start ${showStop ? "with-stop" : ""}" ?disabled=${!canStart} @click=${this._start}>
             ${this._label("start", label)}
           </button>
           <div class="stop-wrap ${showStop ? "show" : ""}" ?inert=${!showStop}>
@@ -2414,6 +2422,24 @@ export class MqttVacuumCard extends LitElement {
     }
     .row .seg {
       flex: 1;
+      min-width: 0; /* shrink on a narrow phone rather than push Start off the card */
+    }
+    .row .seg {
+      gap: 2px;
+    }
+    .row .seg button {
+      flex: 1 1 auto;
+      min-width: 0;
+      padding: 0 3px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .row .start {
+      flex: none;
+    }
+    .row .start.with-stop {
+      min-width: 80px; /* room for Stop beside it */
+      padding: 0 12px;
     }
     .spacer {
       flex: 1;
@@ -2743,6 +2769,7 @@ export class MqttVacuumCard extends LitElement {
     }
     .stop-wrap {
       display: flex;
+      flex: none; /* never squeezed away by a full row (four suction choices and Pause) */
       width: 0;
       margin-left: -8px; /* cancels the row gap while hidden */
       opacity: 0;
