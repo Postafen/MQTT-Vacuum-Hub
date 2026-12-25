@@ -5,6 +5,7 @@ import type { DayItem, NotifyCfg, Plan, PlanView, Schedule, ScheduleCardConfig, 
 
 const WD = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const MANUAL_COLOR = "var(--secondary-text-color, #9e9e9e)"; // cleaning started by hand
 const COLORS = ["var(--primary-color)", "#ffb74d", "#ce93d8", "#81c784", "#4db6ac", "#f06292", "#a1887f", "#90a4ae"];
 
 const STATUS: Record<string, string> = {
@@ -231,6 +232,7 @@ export class MqttScheduleCard extends LitElement {
   }
 
   private _color(planId: string): string {
+    if (planId.startsWith("manual:")) return MANUAL_COLOR;
     const i = (this._data?.plans ?? []).findIndex((p) => p.id === planId);
     return COLORS[(i < 0 ? 0 : i) % COLORS.length];
   }
@@ -462,6 +464,10 @@ export class MqttScheduleCard extends LitElement {
   }
 
   private _visible(item: DayItem): boolean {
+    if (item.manual) {
+      const shown = this._robots.some((r) => r.entry_id === item.robot);
+      return shown && (this._filter === "all" || this._filter === item.robot);
+    }
     const plan = this._plans.find((p) => p.id === item.plan);
     if (!plan) return false;
     return this._filter === "all" || this._robotsOf(plan).includes(this._filter);
@@ -516,11 +522,13 @@ export class MqttScheduleCard extends LitElement {
           <span><span class="dot" style="background:var(--primary-color);border-color:var(--warning-color, #ffa600);opacity:.75"></span>Rooms missed</span>
           <span><ha-icon class="mark-icon" icon="mdi:arrow-right"></ha-icon>Moved</span>
           <span><ha-icon class="mark-icon" icon="mdi:alert" style="color:var(--warning-color, #ffa600)"></ha-icon>Missed</span>
+          <span><span class="dot" style="background:${MANUAL_COLOR};border-color:${MANUAL_COLOR}"></span>By hand</span>
         </div>
         <div class="dayinfo" style="--rows:${rows}">
           <div class="dayinfo-title">${dayName(day, d.today)}</div>
           ${items.length
             ? items.map((it) => {
+                if (it.manual) return this._renderManualItem(it);
                 const plan = this._plans.find((p) => p.id === it.plan)!;
                 const bad = ["missed", "error", "partial"].includes(it.status);
                 const byYou = it.status === "skipped" && (it.by_you || it.detail === "Skipped by you");
@@ -609,6 +617,24 @@ export class MqttScheduleCard extends LitElement {
     if (total > 1 && this._robotsOf(plan).length >= total) return "All robots";
     const names = this._robotsOf(plan).map((r) => this._robot(r)?.name).filter(Boolean) as string[];
     return names.length < 2 ? names[0] ?? "" : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  }
+
+  /** Cleaning started by hand: shown in the day list, but it has nothing to skip. */
+  private _renderManualItem(it: DayItem) {
+    const robot = it.robot ? this._robot(it.robot) : undefined;
+    const bad = it.status === "error";
+    return html`<div class="item">
+      <span class="dot solid" style="background:${MANUAL_COLOR};border-color:${MANUAL_COLOR}"></span>
+      <span class="grow">
+        <span class="item-name">Started by hand</span>
+        ${robot && this._robots.length > 1
+          ? html`<span class="robot-tag"><ha-icon icon="mdi:robot-vacuum"></ha-icon>${robot.name}</span>`
+          : nothing}
+      </span>
+      <span class="st ${bad ? "bad" : it.status === "done" ? "ok" : ""}"
+        >${STATUS[it.status] ?? it.status}${it.detail ? html`<br /><small>${it.detail}</small>` : nothing}</span
+      >
+    </div>`;
   }
 
   private _robotTag(plan: Plan) {

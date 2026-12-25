@@ -61,6 +61,7 @@ class Robot:
         self.coverage = Coverage()
         self._coverage_at = 0.0
         self._coverage: dict[str, float] = {}
+        self._job: dict[str, Any] | None = None  # the last clean command sent from here
         self._has_path = False  # has this robot ever sent its path? if not, go by time in rooms
         self._last_status: str | None = None
         self._cleaned_store: Store[dict[str, Any]] = Store(hass, 1, f"{DOMAIN}.cleaned_rooms_{entry.entry_id}")  # new name: earlier records could hold wrong rooms
@@ -92,7 +93,7 @@ class Robot:
 
         None for a robot that doesn't send its path.
         """
-        if not self._has_path:
+        if not self._has_path and not self.cleaned.uses_path:
             return None
         now = time.monotonic()
         if self.state.map and (fresh or now - self._coverage_at >= COVERAGE_EVERY):
@@ -109,6 +110,9 @@ class Robot:
             return
         path = self._path()
         self._has_path = True
+        if not self.cleaned.uses_path:
+            self.cleaned.uses_path = True
+            self._cleaned_store.async_delay_save(self.cleaned.as_dict, 10)
         self.coverage.update(path, m.get("pixelSize") or 5)
 
     def _path(self) -> list[float]:
@@ -258,7 +262,15 @@ class Robot:
 
         return remove
 
+    def last_job(self) -> tuple[dict[str, Any] | None, float | None]:
+        """The last clean command sent from here, and how many seconds ago."""
+        if self._job is None:
+            return None, None
+        return self._job, time.monotonic() - self._job["at"]
+
     async def async_command(self, command: str, params: dict[str, Any]) -> None:
+        if command in ("clean_segments", "clean_zones") or (command == "operation" and params.get("operation") == "START"):
+            self._job = {"at": time.monotonic(), "command": command, "segments": params.get("segment_ids")}
         for subtopic, payload in build_command(self.state, command, params):
             await mqtt.async_publish(
                 self.hass, f"{self.base_topic}/{subtopic}", payload, qos=1, retain=False

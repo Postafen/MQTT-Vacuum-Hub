@@ -53,6 +53,8 @@ export interface DayItem {
   status: string;
   detail?: string;
   by_you?: boolean; // skipped from the calendar or with skip next
+  manual?: boolean; // cleaning started by hand (card, Valetudo, the robot's button), not by a plan
+  robot?: string; // for manual: which robot
 }
 
 export interface Schedule {

@@ -42,6 +42,8 @@ from .schedule import (
     rooms_text,
     task_text,
 )
+from .cleaned import CLEANED_SHARE
+from .manual import ManualRuns
 from .valetudo import CHANGED_MAP, CHANGED_STATE, CommandError, robot_segment
 
 if TYPE_CHECKING:
@@ -156,7 +158,9 @@ class Scheduler:
             "history": stored.get("history", []),
             "runs": stored.get("runs", {}),
             "carry": stored.get("carry", {}),
+            "manual": stored.get("manual", []),
         }
+        self.manual = ManualRuns(self.data["manual"])
         self._unsubs.append(async_track_time_interval(self.hass, self._async_tick, TICK))
         self._unsubs.append(async_dispatcher_connect(self.hass, SIGNAL_ROBOTS_CHANGED, self._attach_robots))
         self._attach_robots()
@@ -237,6 +241,8 @@ class Scheduler:
     def _stored(self) -> dict[str, Any]:
         cutoff = (dt_util.now().date() - timedelta(days=HISTORY_DAYS)).isoformat()
         self.data["history"] = [h for h in self.data["history"] if h.get("date", "") >= cutoff]
+        self.manual.prune(cutoff)
+        self.data["manual"] = self.manual.entries
         return self.data
 
     @callback
@@ -251,6 +257,33 @@ class Scheduler:
             run = self._active_run(robot.entry_id)
             if run:
                 self.hass.async_create_task(self._async_tick())
+            self._track_manual(robot)
+
+    @callback
+    def _track_manual(self, robot: Robot) -> None:
+        """Record cleaning no plan started, so the calendar shows it too."""
+        status = robot.state.summary()["status"]
+        before = len(self.manual.entries)
+        job, age = robot.last_job()
+        ended = self.manual.update(
+            robot.entry_id,
+            status,
+            today=dt_util.now().date().isoformat(),
+            now_iso=dt_util.now().isoformat(),
+            planned=self._active_run(robot.entry_id) is not None,
+            job=job,
+            job_age=age,
+        )
+        if ended:
+            stats = robot.state.summary()["current"]
+            ended["area"] = round((stats.get("area") or 0) / 10000)
+            ended["minutes"] = round((stats.get("time") or 0) / 60)
+            cleaned = [seg for seg, share in (robot.room_coverage(fresh=True) or {}).items() if share >= CLEANED_SHARE]
+            if cleaned:
+                ended["cleaned"] = sorted(cleaned, key=lambda x: (len(x), x))
+        if ended or len(self.manual.entries) != before:
+            self.data["manual"] = self.manual.entries
+            self._changed()
 
     # -------------------------------------------------------------- editing
 
@@ -431,7 +464,7 @@ class Scheduler:
             "plans": plans,
             "robots": [self._robot_info(r) for r in robots.values()],
             "today": today.isoformat(),
-            "calendar": self._calendar(
+            "calendar": self._with_manual(self._calendar(
                 self._parts(),
                 today=today,
                 weeks=weeks,
@@ -441,7 +474,7 @@ class Scheduler:
                 today_runs=today_runs,
                 rooms_by_robot={r.entry_id: list(r.state.segments) for r in robots.values()},
                 auto=self.data["auto"],
-            ),
+            ), robots),
             "history": self.data["history"][-20:],
             "new_plan": new_plan(next(iter(robots), "")),
         }
@@ -451,6 +484,16 @@ class Scheduler:
         """The calendar of all parts, with each plan's parts shown as one item per day."""
         days = calendar(parts, **kw)
         return [{"date": d["date"], "items": merge_items(d["items"])} for d in days]
+
+    def _with_manual(self, days: list[dict[str, Any]], robots: dict[str, Robot]) -> list[dict[str, Any]]:
+        """Add the cleaning started by hand to the calendar days."""
+        names = {
+            r.entry_id: {seg: r.info()["area_names"].get(seg) or name for seg, name in r.state.segments.items()}
+            for r in robots.values()
+        }
+        for d in days:
+            d["items"] = d["items"] + self.manual.calendar_items(d["date"], names)
+        return days
 
     @staticmethod
     def _today_of(runs: list[tuple[dict, dict]]) -> dict[str, Any] | None:

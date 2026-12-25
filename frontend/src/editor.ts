@@ -8,7 +8,7 @@ const LABELS: Record<string, string> = {
   mirror_x: "Mirror left–right",
   mirror_y: "Mirror up–down",
   animations: "Animations: status badges, gliding robot, room glow, sparkles and bubbles",
-  seasonal_decor: "Seasonal decor: a Santa hat in December, a pumpkin in October",
+  seasonal_decor: "Seasonal decor",
   room_icons: "Show rooms as their Home Assistant area icon instead of their name",
   camera_entity: "Camera (optional, adds a camera view with a joystick)",
 };

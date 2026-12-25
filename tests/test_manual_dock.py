@@ -149,3 +149,26 @@ async def test_lanes_in_a_second_path_count(hass, robot, mqtt_mock):
         await hass.async_block_till_done()
     assert robot._path() == KITCHEN_LANES
     assert robot.summary()["cleaned_today"] == {"16": "vacuum"}
+
+
+async def test_path_robot_never_counts_time_in_a_room(hass, robot, mqtt_mock):
+    """A robot that sends its path is judged by coverage only, also after a restart and before its
+    first path of a run arrives: driving through or waiting in a room doesn't make it cleaned."""
+    import json
+    import zlib
+
+    from .conftest import make_map
+
+    robot.cleaned.uses_path = True  # remembered from earlier runs
+    m = make_map()
+    m["entities"] = [e for e in m["entities"] if e["type"] != "path"]
+    clock = {"t": 1000.0}
+    with patch.object(robot_module.time, "monotonic", lambda: clock["t"]):
+        async_fire_mqtt_message(hass, f"{BASE}/MapData/map-data", zlib.compress(json.dumps(m).encode()))
+        status(hass, "cleaning")
+        await hass.async_block_till_done()
+        for _ in range(6):
+            clock["t"] += 30
+            async_fire_mqtt_message(hass, f"{BASE}/MapData/map-data", zlib.compress(json.dumps(m).encode()))
+            await hass.async_block_till_done()
+    assert robot.summary()["cleaned_today"] == {}

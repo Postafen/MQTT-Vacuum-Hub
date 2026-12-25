@@ -30,11 +30,14 @@ class CleanedToday:
         stored = stored or {}
         self.date: str | None = stored.get("date")
         self.rooms: dict[str, str] = dict(stored.get("rooms") or {})
+        # the robot sends its path (remembered, so a restart or a run's first minute before the path
+        # arrives doesn't fall back to "time spent in a room" for a robot that has a path)
+        self.uses_path: bool = bool(stored.get("uses_path"))
         self._room: str | None = None
         self._since: float | None = None
 
     def as_dict(self) -> dict[str, Any]:
-        return {"date": self.date, "rooms": self.rooms}
+        return {"date": self.date, "rooms": self.rooms, "uses_path": self.uses_path}
 
     def rooms_on(self, today: str) -> dict[str, str]:
         return dict(self.rooms) if self.date == today else {}
