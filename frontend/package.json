@@ -4,8 +4,8 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "build": "esbuild src/index.ts --bundle --format=esm --minify --target=es2021 --outfile=../custom_components/mqtt_vacuum_hub/frontend/mqtt-vacuum-hub.js",
-    "watch": "npm run build -- --watch",
+    "build": "esbuild src/index.ts --bundle --format=esm --minify --target=es2021 --outfile=../custom_components/mqtt_vacuum_hub/frontend/mqtt-vacuum-cards.js && esbuild src/loader.ts --bundle --format=esm --minify --target=es2021 --outfile=../custom_components/mqtt_vacuum_hub/frontend/mqtt-vacuum-hub.js",
+    "watch": "esbuild src/index.ts --bundle --format=esm --target=es2021 --outfile=../custom_components/mqtt_vacuum_hub/frontend/mqtt-vacuum-cards.js --watch",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
