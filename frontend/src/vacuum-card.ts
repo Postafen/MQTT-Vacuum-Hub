@@ -12,6 +12,7 @@ const FAN = "FanSpeedControlCapability";
 const WATER = "WaterUsageControlCapability";
 // shorter preset names where space is tight (the suction choices next to Start)
 const SHORT_PRESET: Record<string, string> = { medium: "Med", turbo: "Turbo", max_plus: "Max+" };
+const TOP_UP_FROM = 95; // % on the dock from which charging is a top-up, not charging after a run
 const MAP_ASPECT = 1.2; // map height / width, the same on every card unless map_shape is "fit"
 const QUICK_MODES = ["vacuum", "mop", "vacuum_and_mop"];
 const RUNNING = ["cleaning", "moving", "returning"];
@@ -92,6 +93,26 @@ export class MqttVacuumCard extends LitElement {
     return { type: "custom:mqtt-vacuum-card", seasonal_decor: true };
   }
 
+  private _cameBack = false; // it left the dock since the card opened and hasn't been full since
+  private _toppedUp = false; // full since it came back: resting, even while it tops itself up
+
+  /** Whether the dock is charging the robot after a run, or only keeping it topped up. */
+  private _trackCharge(s: RobotSummary) {
+    if (s.status !== "docked") {
+      this._cameBack = true;
+      this._toppedUp = false;
+      return;
+    }
+    if ((s.battery ?? 0) >= 100 || s.battery_status === "charged") {
+      this._toppedUp = true;
+      this._cameBack = false;
+    } else if ((s.battery ?? 100) < TOP_UP_FROM) {
+      // really low on the dock: it charges all the way up again, so show that until it's full
+      this._toppedUp = false;
+      this._cameBack = true;
+    }
+  }
+
   /** The robot's seasonal look, unless turned off: a Santa hat in December, a pumpkin in October. */
   private _decor(): "santa" | "pumpkin" | null {
     if (this._config?.seasonal_decor === false) return null;
@@ -130,6 +151,7 @@ export class MqttVacuumCard extends LitElement {
   }
 
   protected willUpdate(changed: PropertyValues) {
+    if (changed.has("_state") && this._state) this._trackCharge(this._state);
     // Build the map view before rendering, so the HTML on top of the map (status badges,
     // room icons) is placed for the same map the canvas draws in this update.
     if (changed.has("_map") || changed.has("_config")) {
@@ -970,10 +992,14 @@ export class MqttVacuumCard extends LitElement {
       case "moving":
         return "moving";
       case "docked": {
-        // charging until full; then it rests. Some robots (Dreame, Mova) report the battery
-        // status as "none" most of the time, so on the dock below 100% counts as charging.
-        const full = (s.battery ?? 100) >= 100 || s.battery_status === "charged";
-        return full ? "sleeping" : "charging";
+        // Charging after it comes back, until it's full once; then it rests until it leaves the
+        // dock, also while it tops itself up (many robots let the battery drop to about 95% on
+        // the dock, then charge again). Low on the dock is always charging. Some robots (Dreame,
+        // Mova) report the battery status as "none" most of the time, so the level decides.
+        const level = s.battery ?? 100;
+        if (level >= 100 || s.battery_status === "charged") return "sleeping";
+        if (level < TOP_UP_FROM) return "charging";
+        return this._cameBack && !this._toppedUp ? "charging" : "sleeping";
       }
     }
     return null;
