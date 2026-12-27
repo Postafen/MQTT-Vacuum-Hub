@@ -84,11 +84,11 @@ class ManualRuns:
             covered = e.get("cleaned") or e.get("rooms") or []
             parts = []
             if covered:
-                parts.append(_join([rooms.get(str(s), str(s)) for s in covered]))
+                parts.append(join_names([rooms.get(str(s), str(s)) for s in covered]))
             if e.get("area"):
                 parts.append(f"{e['area']} m²")
             if e.get("missed"):
-                parts.append("Couldn't reach " + _join([rooms.get(str(s), str(s)) for s in e["missed"]]))
+                parts.append("Couldn't reach " + join_names([rooms.get(str(s), str(s)) for s in e["missed"]]))
             status = {"running": "running", "done": "done", "partial": "partial", "error": "error"}[e["state"]]
             items.append(
                 {
@@ -103,7 +103,8 @@ class ManualRuns:
         return items
 
 
-def _join(names: list[str]) -> str:
+def join_names(names: list[str]) -> str:
+    """Kitchen, Kitchen and Hallway, or Kitchen, Hallway and Office."""
     names = [n for n in names if n]
     if len(names) <= 1:
         return "".join(names)

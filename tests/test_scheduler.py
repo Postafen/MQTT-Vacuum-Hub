@@ -297,3 +297,31 @@ async def test_turn_back_on_date_must_be_after_today(hass, setup, freezer, mqtt_
     await scheduler.async_set_auto(False, "2026-12-18")
     await scheduler._async_tick()
     assert scheduler.data["auto"] is False and scheduler.data["auto_resume"] == "2026-12-18"
+
+
+async def test_half_done_plan_names_its_rooms_on_both_days(hass, setup, freezer, mqtt_mock):
+    """Someone comes home halfway and stays: the calendar says what got cleaned, and the next day
+    which rooms are left."""
+    scheduler, entry, _ = setup
+    plan = await scheduler.async_save_plan(weekly_plan(entry, notify={}))
+    hass.states.async_set("person.one", "not_home")
+    await tick(hass, scheduler, freezer, "09:00")
+    status(hass, "cleaning")
+    await hass.async_block_till_done()
+    scheduler.data["runs"][plan["id"]]["done_rooms"] = ["16"]  # the kitchen is done
+    hass.states.async_set("person.one", "home")
+    await tick(hass, scheduler, freezer, "09:30")
+    status(hass, "returning")
+    status(hass, "docked")
+    await hass.async_block_till_done()
+    await tick(hass, scheduler, freezer, "09:40")
+    assert scheduler.data["runs"][plan["id"]]["state"] == "paused"
+    await tick(hass, scheduler, freezer, "17:05")  # nobody left again before the window ended
+
+    snap = scheduler.snapshot()
+    thursday = next(d for d in snap["calendar"] if d["date"] == THURSDAY)
+    assert thursday["items"][0]["status"] == "moved"
+    assert thursday["items"][0]["detail"] == "Kitchen cleaned; Living room moved to the next day"
+    friday = next(d for d in snap["calendar"] if d["date"] == "2026-12-18")
+    assert friday["items"][0]["status"] == "planned"
+    assert friday["items"][0]["detail"] == "Left from the day before: Living room"

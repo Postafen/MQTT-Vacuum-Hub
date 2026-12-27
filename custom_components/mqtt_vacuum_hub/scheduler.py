@@ -18,6 +18,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN, SIGNAL_ROBOTS_CHANGED
 from .schedule import (
+    PLANNED,
     DONE,
     PARTIAL,
     ERROR,
@@ -43,7 +44,7 @@ from .schedule import (
     task_text,
 )
 from .cleaned import CLEANED_SHARE
-from .manual import ManualRuns
+from .manual import ManualRuns, join_names
 from .valetudo import CHANGED_MAP, CHANGED_STATE, CommandError, robot_segment
 
 if TYPE_CHECKING:
@@ -474,7 +475,7 @@ class Scheduler:
             "plans": plans,
             "robots": [self._robot_info(r) for r in robots.values()],
             "today": today.isoformat(),
-            "calendar": self._with_manual(self._calendar(
+            "calendar": self._with_manual(self._with_carry(self._calendar(
                 self._parts(),
                 today=today,
                 weeks=weeks,
@@ -484,7 +485,7 @@ class Scheduler:
                 today_runs=today_runs,
                 rooms_by_robot={r.entry_id: list(r.state.segments) for r in robots.values()},
                 auto=self.data["auto"],
-            ), robots),
+            )), robots),
             "history": self.data["history"][-20:],
             "new_plan": new_plan(next(iter(robots), "")),
         }
@@ -542,6 +543,31 @@ class Scheduler:
             )
         out.sort(key=lambda x: (x.get("ended") or x.get("date") or ""), reverse=True)
         return out[:limit]
+
+    def _room_names(self, plan: dict[str, Any]) -> dict[str, str]:
+        """Room id -> the name shown for it (its area's name, or the robot's)."""
+        robot = self._robots().get(plan.get("robot") or "")
+        if robot is None:
+            return {}
+        areas = robot.info()["area_names"]
+        return {seg: areas.get(seg) or name for seg, name in robot.state.segments.items()}
+
+    def _with_carry(self, days: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """On the day a partly cleaned plan was moved to, say which rooms are left from before."""
+        for part in self._parts():
+            left = self.data["carry"].get(part["id"])
+            on = self.data["moved"].get(part["id"])
+            if not left or not on:
+                continue
+            names = self._room_names(part)
+            text = "Left from the day before: " + join_names([names.get(r, r) for r in left])
+            for d in days:
+                if d["date"] != on:
+                    continue
+                for item in d["items"]:
+                    if item["plan"] == parent_id(part["id"]) and item["status"] in (PLANNED, WAITING):
+                        item["detail"] = "; ".join(x for x in (item.get("detail"), text) if x)
+        return days
 
     def _with_manual(self, days: list[dict[str, Any]], robots: dict[str, Robot]) -> list[dict[str, Any]]:
         """Add the cleaning started by hand to the calendar days."""
@@ -885,12 +911,15 @@ class Scheduler:
         if plan["presence"]["if_never_empty"] == "tomorrow" and run["state"] in (WAITING, PAUSED):
             tomorrow = (day + timedelta(days=1)).isoformat()
             self.data["moved"][plan["id"]] = tomorrow
-            self._finish(plan, run, MOVED, "Nobody left the house" if plan["presence"]["only_when_away"] else "The robot was busy")
+            why = "Nobody left the house" if plan["presence"]["only_when_away"] else "The robot was busy"
             if partly:
                 # tomorrow only the rooms that are left
-                self.data["carry"][plan["id"]] = [
-                    r for r in (run.get("cleaning_rooms") or []) if r not in run["done_rooms"]
-                ]
+                left = [r for r in (run.get("cleaning_rooms") or []) if r not in run["done_rooms"]]
+                self.data["carry"][plan["id"]] = left
+                names = self._room_names(plan)
+                done = join_names([names.get(r, r) for r in run["done_rooms"]])
+                why = f"{done} cleaned; {join_names([names.get(r, r) for r in left])} moved to the next day"
+            self._finish(plan, run, MOVED, why)
             return
         if plan["presence"]["only_when_away"] and plan["presence"]["if_never_empty"] == "skip":
             self._finish(plan, run, SKIPPED, "Nobody left the house")
