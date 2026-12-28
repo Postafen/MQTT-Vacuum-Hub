@@ -544,6 +544,16 @@ class Scheduler:
         out.sort(key=lambda x: (x.get("ended") or x.get("date") or ""), reverse=True)
         return out[:limit]
 
+    @staticmethod
+    def _done_rooms(run: dict[str, Any]) -> list[str]:
+        """The rooms this run has cleaned so far: covered at least halfway by the robot's path, or
+        for a robot without a path, a while spent in them before moving on."""
+        done = list(run.get("done_rooms", []))
+        for seg, share in (run.get("coverage") or {}).items():
+            if share >= CLEANED_SHARE and seg not in done:
+                done.append(seg)
+        return done
+
     def _room_names(self, plan: dict[str, Any]) -> dict[str, str]:
         """Room id -> the name shown for it (its area's name, or the robot's)."""
         robot = self._robots().get(plan.get("robot") or "")
@@ -870,7 +880,8 @@ class Scheduler:
     async def _async_start_run(self, plan: dict, run: dict, robot: Robot) -> None:
         all_rooms = list(robot.state.segments)
         wanted = run.get("rooms") or plan["rooms"] or all_rooms
-        rooms = [r for r in wanted if r not in run.get("done_rooms", []) and (not all_rooms or r in all_rooms)]
+        done = self._done_rooms(run)
+        rooms = [r for r in wanted if r not in done and (not all_rooms or r in all_rooms)]
         mode, no_mop, cant = _mode_for(plan, robot)
         if cant:
             # a mop-only plan on a robot that can't mop right now: this robot sits it out
@@ -907,17 +918,20 @@ class Scheduler:
         """The time window is over and the plan didn't (fully) run."""
         if run["state"] == RUNNING:
             return
-        partly = bool(run.get("done_rooms"))
+        # every room this run set out to clean (also before a pause), and the ones it got done
+        planned = run.get("planned_rooms") or run.get("cleaning_rooms") or []
+        done_rooms = [r for r in planned if r in self._done_rooms(run)]
+        partly = bool(done_rooms)
         if plan["presence"]["if_never_empty"] == "tomorrow" and run["state"] in (WAITING, PAUSED):
             tomorrow = (day + timedelta(days=1)).isoformat()
             self.data["moved"][plan["id"]] = tomorrow
             why = "Nobody left the house" if plan["presence"]["only_when_away"] else "The robot was busy"
             if partly:
                 # tomorrow only the rooms that are left
-                left = [r for r in (run.get("cleaning_rooms") or []) if r not in run["done_rooms"]]
+                left = [r for r in planned if r not in done_rooms]
                 self.data["carry"][plan["id"]] = left
                 names = self._room_names(plan)
-                done = join_names([names.get(r, r) for r in run["done_rooms"]])
+                done = join_names([names.get(r, r) for r in done_rooms])
                 why = f"{done} cleaned; {join_names([names.get(r, r) for r in left])} moved to the next day"
             self._finish(plan, run, MOVED, why)
             return

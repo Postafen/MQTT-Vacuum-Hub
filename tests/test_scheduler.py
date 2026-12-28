@@ -325,3 +325,37 @@ async def test_half_done_plan_names_its_rooms_on_both_days(hass, setup, freezer,
     friday = next(d for d in snap["calendar"] if d["date"] == "2026-12-18")
     assert friday["items"][0]["status"] == "planned"
     assert friday["items"][0]["detail"] == "Left from the day before: Living room"
+
+
+async def test_rooms_the_path_covered_arent_redone_the_next_day(hass, setup, freezer, mqtt_mock):
+    """As on a robot that sends its path: the kitchen gets covered, someone comes home, nobody
+    leaves again. The next day only the living room is cleaned, and the calendar says so."""
+    scheduler, entry, _ = setup
+    plan = await scheduler.async_save_plan(weekly_plan(entry, notify={}))
+    hass.states.async_set("person.one", "not_home")
+    await tick(hass, scheduler, freezer, "09:00")
+    status(hass, "cleaning")
+    await hass.async_block_till_done()
+    async_fire_mqtt_message(hass, f"{BASE}/MapData/map-data", map_payload(KITCHEN_LANES))
+    await hass.async_block_till_done()
+    freezer.tick(30)
+    async_fire_mqtt_message(hass, f"{BASE}/MapData/map-data", map_payload(KITCHEN_LANES))
+    await hass.async_block_till_done()
+    hass.states.async_set("person.one", "home")
+    await tick(hass, scheduler, freezer, "09:30")
+    status(hass, "returning")
+    status(hass, "docked")
+    await hass.async_block_till_done()
+    await tick(hass, scheduler, freezer, "09:40")
+    await tick(hass, scheduler, freezer, "17:05")
+    assert scheduler.data["carry"][plan["id"]] == ["17"]
+    thursday = next(d for d in scheduler.snapshot()["calendar"] if d["date"] == THURSDAY)
+    assert thursday["items"][0]["detail"] == "Kitchen cleaned; Living room moved to the next day"
+
+    published(mqtt_mock)
+    hass.states.async_set("person.one", "not_home")
+    freezer.move_to("2026-12-18 09:00:00-08:00")
+    await scheduler._async_tick()
+    await hass.async_block_till_done()
+    clean = [json.loads(p) for t, p in published(mqtt_mock) if t.endswith("clean/set")]
+    assert clean and clean[0]["segment_ids"] == ["17"]
