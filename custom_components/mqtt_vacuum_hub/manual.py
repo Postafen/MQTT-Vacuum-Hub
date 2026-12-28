@@ -83,7 +83,9 @@ class ManualRuns:
             rooms = names.get(e["robot"], {})
             covered = e.get("cleaned") or e.get("rooms") or []
             parts = []
-            if covered:
+            # rooms picked by hand: say which got cleaned. The whole home: only what it missed.
+            whole = not e.get("rooms")
+            if covered and not (whole and e["state"] != "running"):
                 parts.append(join_names([rooms.get(str(s), str(s)) for s in covered]))
             if e.get("area"):
                 parts.append(f"{e['area']} m²")

@@ -810,11 +810,16 @@ class Scheduler:
                     notes.append(f"Couldn't reach {rooms_text([names.get(r) or robot.state.segments.get(r) or r for r in missed])}")
                 if run.get("no_mop"):
                     notes.append(run["no_mop"])
+                # which rooms it cleaned; a whole-home run that got everywhere (but maybe a room it
+                # couldn't reach) doesn't list them, there's nothing to tell apart
+                names = self._room_names(plan)
+                cleaned = [r for r in run.get("planned_rooms", []) if r not in run.get("missed_rooms", [])]
                 if run.get("carried"):
-                    names = self._room_names(plan)
-                    left = [r for r in run["carried"] if r not in run.get("missed_rooms", [])]
+                    left = [r for r in run["carried"] if r in cleaned]
                     if left:
                         notes.insert(0, f"{join_names([names.get(r, r) for r in left])} cleaned, left from the day before")
+                elif plan.get("rooms") and cleaned:
+                    notes.insert(0, f"{join_names([names.get(r, r) for r in cleaned])} cleaned")
                 if notes and (missed or run.get("no_mop")):
                     self._finish(plan, run, PARTIAL, "; ".join(notes))
                 else:

@@ -88,5 +88,5 @@ async def test_hand_run_notes_rooms_it_couldnt_reach(hass: HomeAssistant, setup,
     today = next(d for d in sched.snapshot()["calendar"] if d["date"] == THURSDAY)
     item = next(i for i in today["items"] if i.get("manual"))
     assert item["status"] == "partial"
-    assert item["detail"].startswith("Kitchen")
-    assert "Couldn't reach Living room" in item["detail"]
+    # the whole home: it only says what it missed, not every room it got to
+    assert item["detail"] == "Couldn't reach Living room"
