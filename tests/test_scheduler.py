@@ -359,3 +359,15 @@ async def test_rooms_the_path_covered_arent_redone_the_next_day(hass, setup, fre
     await hass.async_block_till_done()
     clean = [json.loads(p) for t, p in published(mqtt_mock) if t.endswith("clean/set")]
     assert clean and clean[0]["segment_ids"] == ["17"]
+    friday = lambda: next(d for d in scheduler.snapshot()["calendar"] if d["date"] == "2026-12-18")["items"][0]  # noqa: E731
+    assert friday()["detail"] == "Left from the day before: Living room"  # while it waits and runs
+    status(hass, "cleaning")
+    await hass.async_block_till_done()
+    scheduler.data["runs"][plan["id"]]["coverage"] = {"17": 0.9}
+    assert friday()["detail"] == "Left from the day before: Living room"
+    status(hass, "docked")
+    await hass.async_block_till_done()
+    freezer.move_to("2026-12-18 10:00:00-08:00")
+    await scheduler._async_tick()
+    assert friday()["status"] == "done"
+    assert friday()["detail"] == "Living room cleaned, left from the day before"

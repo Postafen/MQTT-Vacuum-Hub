@@ -1798,7 +1798,7 @@ function Te(c,s,t){let e=0,i=c,n=s;for(let[r,o]of t)e+=Math.hypot(r-i,o-n),i=r,n
                     ${this._robotTag(o)}
                   </span>
                   ${r.status==="planned"?r.detail?d`<span class="st"><small>${r.detail}</small></span>`:f:d`<span class="st ${a?"bad":r.status==="done"?"ok":""}" title=${r.detail??""}
-                        >${Rt[r.status]??r.status}${r.detail&&r.status!=="done"&&!p?d`<br /><small>${r.detail}</small>`:f}</span
+                        >${Rt[r.status]??r.status}${r.detail&&!p?d`<br /><small>${r.detail}</small>`:f}</span
                       >`}
                   ${u?d`<button
                         class="small ${p?"on":""}"

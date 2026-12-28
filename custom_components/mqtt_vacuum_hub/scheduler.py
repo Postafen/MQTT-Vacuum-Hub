@@ -567,6 +567,9 @@ class Scheduler:
         for part in self._parts():
             left = self.data["carry"].get(part["id"])
             on = self.data["moved"].get(part["id"])
+            run = self.data["runs"].get(part["id"])
+            if run and run.get("carried") and run.get("state") not in FINAL:
+                left, on = run["carried"], run["date"]  # the run of that day has begun
             if not left or not on:
                 continue
             names = self._room_names(part)
@@ -575,7 +578,7 @@ class Scheduler:
                 if d["date"] != on:
                     continue
                 for item in d["items"]:
-                    if item["plan"] == parent_id(part["id"]) and item["status"] in (PLANNED, WAITING):
+                    if item["plan"] == parent_id(part["id"]) and item["status"] in (PLANNED, WAITING, RUNNING, PAUSED):
                         item["detail"] = "; ".join(x for x in (item.get("detail"), text) if x)
         return days
 
@@ -689,6 +692,8 @@ class Scheduler:
             if carried and rooms is not None:
                 rooms = [r for r in carried if not rooms or r in rooms] or rooms
             run = {"date": today.isoformat(), "state": WAITING, "rooms": rooms, "done_rooms": []}
+            if carried and rooms:
+                run["carried"] = list(rooms)  # what's left from the day before, for the calendar
             self.data["runs"][plan["id"]] = run
             changed = True
             if plan.get("skip_next") or today.isoformat() in plan.get("skip_dates", []):
@@ -805,10 +810,15 @@ class Scheduler:
                     notes.append(f"Couldn't reach {rooms_text([names.get(r) or robot.state.segments.get(r) or r for r in missed])}")
                 if run.get("no_mop"):
                     notes.append(run["no_mop"])
-                if notes:
+                if run.get("carried"):
+                    names = self._room_names(plan)
+                    left = [r for r in run["carried"] if r not in run.get("missed_rooms", [])]
+                    if left:
+                        notes.insert(0, f"{join_names([names.get(r, r) for r in left])} cleaned, left from the day before")
+                if notes and (missed or run.get("no_mop")):
                     self._finish(plan, run, PARTIAL, "; ".join(notes))
                 else:
-                    self._finish(plan, run, DONE, "")
+                    self._finish(plan, run, DONE, "; ".join(notes))
                 # done either way: missed rooms aren't tried again tomorrow
                 self.data["last_done"][plan["id"]] = run["date"]
                 self.data["moved"].pop(plan["id"], None)

@@ -543,7 +543,7 @@ export class MqttScheduleCard extends LitElement {
                       ? html`<span class="st"><small>${it.detail}</small></span>`
                       : nothing
                     : html`<span class="st ${bad ? "bad" : it.status === "done" ? "ok" : ""}" title=${it.detail ?? ""}
-                        >${STATUS[it.status] ?? it.status}${it.detail && it.status !== "done" && !byYou
+                        >${STATUS[it.status] ?? it.status}${it.detail && !byYou
                           ? html`<br /><small>${it.detail}</small>`
                           : nothing}</span
                       >`}
