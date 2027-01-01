@@ -144,3 +144,33 @@ async def test_mop_only_plan_skips_the_robot_that_cant_mop(hass, two, freezer, m
     day = next(x for x in scheduler.snapshot()["calendar"] if x["date"] == THURSDAY)
     assert day["items"][0]["status"] == "running"
     assert "can't mop" in day["items"][0]["detail"]
+
+
+async def test_moved_whole_home_and_a_kitchen_plan_the_next_day(hass, two, freezer, mqtt_mock):
+    """Both robots' whole-home vacuuming moves to Friday, where a kitchen vacuum-and-mop plan is
+    due too: Downstairs vacuums all but the kitchen, mops the kitchen, and Upstairs vacuums all."""
+    sched, down, up, _ = two
+    hass.states.async_set("person.one", "home")
+    whole = await sched.async_save_plan(
+        plan_for(down, up, mode={"operation_mode": "vacuum"}, notify={},
+                 repeat={"type": "interval", "every": 3, "from_last_run": True, "start": THURSDAY},
+                 presence={"only_when_away": True, "if_never_empty": "tomorrow"}, skip_overlap=True)
+    )
+    kitchen = await sched.async_save_plan(
+        plan_for(down, up, name="Kitchen", robots=[down.entry_id], rooms=[f"{down.entry_id}/16"],
+                 repeat={"type": "weekly", "days": [4]}, notify={}, skip_overlap=True,
+                 presence={"only_when_away": True, "if_never_empty": "tomorrow"})
+    )
+    freezer.move_to(f"{THURSDAY} 17:05:00-08:00")  # nobody left all Thursday
+    await sched._async_tick()
+    snap = sched.snapshot()
+    friday = next(d for d in snap["calendar"] if d["date"] == "2026-12-18")
+    hass.states.async_set("person.one", "not_home")
+    freezer.move_to("2026-12-18 09:05:00-08:00")
+    await sched._async_tick()
+    await hass.async_block_till_done()
+    assert {i["plan"] for i in friday["items"]} == {whole["id"], kitchen["id"]}
+    runs = sched.data["runs"]
+    assert runs[f"{whole['id']}@{down.entry_id}"]["rooms"] == ["17"]  # all but the kitchen
+    assert runs[f"{whole['id']}@{up.entry_id}"]["rooms"] == []  # the whole home
+    assert runs[kitchen["id"]]["rooms"] == ["16"] and runs[kitchen["id"]]["date"] == "2026-12-18"
