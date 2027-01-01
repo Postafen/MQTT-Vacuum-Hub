@@ -32,6 +32,7 @@ def async_register_websocket(hass: HomeAssistant) -> None:
         ws_schedule_enable,
         ws_schedule_skip,
         ws_schedule_skip_day,
+        ws_schedule_postpone_day,
         ws_schedule_auto,
         ws_schedule_settings,
         ws_schedule_run,
@@ -287,6 +288,19 @@ async def ws_schedule_settings(scheduler, msg):
 @_schedule_handler
 async def ws_schedule_run(scheduler, msg):
     await scheduler.async_run_now(msg["plan_id"])
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/schedule/postpone_day",
+        vol.Required("plan_id"): str,
+        vol.Required("date"): str,
+        vol.Required("postpone"): bool,
+    }
+)
+@_schedule_handler
+async def ws_schedule_postpone_day(scheduler, msg):
+    await scheduler.async_postpone_day(msg["plan_id"], msg["date"], msg["postpone"])
 
 
 @websocket_api.websocket_command(

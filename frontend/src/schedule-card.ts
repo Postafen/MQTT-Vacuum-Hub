@@ -531,7 +531,10 @@ export class MqttScheduleCard extends LitElement {
                 const plan = this._plans.find((p) => p.id === it.plan)!;
                 const bad = ["missed", "error", "partial"].includes(it.status);
                 const byYou = it.status === "skipped" && (it.by_you || it.detail === "Skipped by you");
-                const can = day >= d.today && (["planned", "waiting", "paused"].includes(it.status) || byYou);
+                const postponed = it.status === "moved" && (it.by_you || it.detail === "Postponed by you");
+                const open = day >= d.today && ["planned", "waiting", "paused"].includes(it.status);
+                const can = open || (day >= d.today && byYou);
+                const canPostpone = open || (day >= d.today && postponed);
                 return html`<div class="item">
                   <span class="dot solid" style="background:${this._color(it.plan)};border-color:${this._color(it.plan)}"></span>
                   <span class="grow">
@@ -543,7 +546,7 @@ export class MqttScheduleCard extends LitElement {
                       ? html`<span class="st"><small>${it.detail}</small></span>`
                       : nothing
                     : html`<span class="st ${bad ? "bad" : it.status === "done" ? "ok" : ""}" title=${it.detail ?? ""}
-                        >${STATUS[it.status] ?? it.status}${it.detail && !byYou
+                        >${postponed ? "Postponed" : (STATUS[it.status] ?? it.status)}${it.detail && !byYou && !postponed
                           ? html`<br /><small>${it.detail}</small>`
                           : nothing}</span
                       >`}
@@ -554,6 +557,16 @@ export class MqttScheduleCard extends LitElement {
                         @click=${() => this._skipDay(it.plan, day, !byYou)}
                       >
                         ${byYou ? "Undo skip" : "Skip"}
+                      </button>`
+                    : nothing}
+                  ${canPostpone
+                    ? html`<button
+                        class="small ${postponed ? "on" : ""}"
+                        title=${postponed ? "Clean on this day after all" : "Move this clean to the next day"}
+                        ?disabled=${this._busy === `postpone:${it.plan}`}
+                        @click=${() => this._postponeDay(it.plan, day, !postponed)}
+                      >
+                        ${postponed ? "Undo postpone" : "Postpone"}
                       </button>`
                     : nothing}
                 </div>`;
@@ -647,6 +660,14 @@ export class MqttScheduleCard extends LitElement {
   private async _skipDay(planId: string, date: string, skip: boolean) {
     try {
       await this._ws({ type: "skip_day", plan_id: planId, date, skip }, `skip:${planId}`);
+    } catch (err) {
+      this._toast((err as Error).message ?? String(err));
+    }
+  }
+
+  private async _postponeDay(planId: string, date: string, postpone: boolean) {
+    try {
+      await this._ws({ type: "postpone_day", plan_id: planId, date, postpone }, `postpone:${planId}`);
     } catch (err) {
       this._toast((err as Error).message ?? String(err));
     }

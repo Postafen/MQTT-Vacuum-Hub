@@ -91,6 +91,7 @@ def new_plan(robot: str, name: str = "New plan") -> dict[str, Any]:
         },
         "skip_next": False,
         "skip_dates": [],  # days you skipped in the calendar, "YYYY-MM-DD"
+        "postponed": [],  # days you moved to the next day from the calendar, "YYYY-MM-DD"
     }
 
 
@@ -138,6 +139,7 @@ def normalize_plan(plan: dict[str, Any]) -> dict[str, Any]:
         out["presence"]["only_when_away"] = False
     out["skip_overlap"] = bool(out.get("skip_overlap"))
     out["skip_dates"] = sorted({d for d in (out.get("skip_dates") or []) if parse_day(str(d))})
+    out["postponed"] = sorted({d for d in (out.get("postponed") or []) if parse_day(str(d))})
     out["name"] = str(out.get("name") or "Plan")[:60]
     return out
 

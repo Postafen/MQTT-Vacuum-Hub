@@ -54,6 +54,7 @@ _LOGGER = logging.getLogger(__name__)
 
 STORAGE_VERSION = 1
 TICK = timedelta(seconds=30)
+POSTPONED = "Postponed by you"  # the note on a day you moved to the next day
 ROOM_DONE_SECONDS = 60  # time spent in a room before it counts as cleaned (and isn't redone after a pause)
 ROOM_VISITED_SECONDS = 15  # without a path: time in a room before it counts as reached
 MISSED_BELOW = 0.15  # with a path: a planned room less covered than this wasn't reached
@@ -359,6 +360,49 @@ class Scheduler:
                 plan["skip_next"] = False
             self._changed()
 
+    async def async_postpone_day(self, plan_id: str, day: str, postpone: bool) -> None:
+        """Move one day of a plan to the next day, for every robot in it, or undo that."""
+        plan = self.plan(plan_id)
+        if not plan or not parse_day(day):
+            raise CommandError("Plan or day not found")
+        today = dt_util.now().date().isoformat()
+        if day < today:
+            raise CommandError("That day has passed")
+        dates = set(plan.get("postponed") or [])
+        parts = {p["id"]: p for p in plan_parts(plan)}
+        runs = self._part_runs(plan_id, today) if day == today else {}
+        if postpone:
+            if any(r["state"] in (RUNNING,) for r in runs.values()):
+                raise CommandError("It's cleaning right now: pause or stop it first")
+            dates.add(day)
+            for k, run in runs.items():
+                if run["state"] in (WAITING, PAUSED) and k in parts:
+                    self._postpone(parts[k], run, parse_day(day))
+        else:
+            dates.discard(day)
+            nxt = (parse_day(day) + timedelta(days=1)).isoformat()
+            for k, run in runs.items():
+                if run["state"] == MOVED and run.get("detail") == POSTPONED:
+                    # bring today's run back: it waits for its time window again
+                    del self.data["runs"][k]
+                    if self.data["moved"].get(k) == nxt:
+                        self.data["moved"].pop(k)
+                    for i in range(len(self.data["history"]) - 1, -1, -1):
+                        h = self.data["history"][i]
+                        if h["plan"] == k and h["date"] == today and h["result"] == MOVED:
+                            del self.data["history"][i]
+                            break
+        plan["postponed"] = sorted(dates)
+        self._changed()
+        await self._async_tick()
+
+    def _postpone(self, part: dict[str, Any], run: dict[str, Any], day: date) -> None:
+        """This robot's run of the day moves to the next day, with the rooms it still had to do."""
+        self.data["moved"][part["id"]] = (day + timedelta(days=1)).isoformat()
+        if run.get("rooms"):
+            self.data["carry"][part["id"]] = list(run["rooms"])
+        self._finish(part, run, MOVED, POSTPONED)
+
     async def async_skip_day(self, plan_id: str, day: str, skip: bool) -> None:
         """Skip, or un-skip, one day of a plan from the calendar."""
         plan = self.plan(plan_id)
@@ -475,7 +519,7 @@ class Scheduler:
             "plans": plans,
             "robots": [self._robot_info(r) for r in robots.values()],
             "today": today.isoformat(),
-            "calendar": self._with_manual(self._with_carry(self._calendar(
+            "calendar": self._with_manual(self._with_postponed(self._with_carry(self._calendar(
                 self._parts(),
                 today=today,
                 weeks=weeks,
@@ -485,7 +529,7 @@ class Scheduler:
                 today_runs=today_runs,
                 rooms_by_robot={r.entry_id: list(r.state.segments) for r in robots.values()},
                 auto=self.data["auto"],
-            )), robots),
+            ))), robots),
             "history": self.data["history"][-20:],
             "new_plan": new_plan(next(iter(robots), "")),
         }
@@ -561,6 +605,26 @@ class Scheduler:
             return {}
         areas = robot.info()["area_names"]
         return {seg: areas.get(seg) or name for seg, name in robot.state.segments.items()}
+
+    def _with_postponed(self, days: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Days you postponed that haven't come yet: moved on that day, and planned on the next."""
+        today = dt_util.now().date().isoformat()
+        by_date = {d["date"]: d for d in days}
+        for plan in self.data["plans"]:
+            for day in plan.get("postponed", []):
+                if day <= today and any(
+                    r.get("date") == day for k, r in self.data["runs"].items() if parent_id(k) == plan["id"]
+                ):
+                    continue  # that day's runs exist: they show as moved already
+                d = by_date.get(day)
+                if d:
+                    for item in d["items"]:
+                        if item["plan"] == plan["id"] and item["status"] in (PLANNED, WAITING):
+                            item.update(status=MOVED, detail=POSTPONED, by_you=True)
+                nxt = by_date.get((parse_day(day) + timedelta(days=1)).isoformat())
+                if nxt and not any(i["plan"] == plan["id"] for i in nxt["items"]):
+                    nxt["items"].append({"plan": plan["id"], "status": PLANNED, "detail": "Postponed from the day before"})
+        return days
 
     def _with_carry(self, days: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """On the day a partly cleaned plan was moved to, say which rooms are left from before."""
@@ -660,6 +724,9 @@ class Scheduler:
             if any(d < today.isoformat() for d in plan.get("skip_dates", [])):
                 plan["skip_dates"] = [d for d in plan["skip_dates"] if d >= today.isoformat()]
                 changed = True
+            if any(d < today.isoformat() for d in plan.get("postponed", [])):
+                plan["postponed"] = [d for d in plan["postponed"] if d >= today.isoformat()]
+                changed = True
 
         parts = self._parts()
         # yesterday's unfinished runs: missed, or moved to today
@@ -696,7 +763,10 @@ class Scheduler:
                 run["carried"] = list(rooms)  # what's left from the day before, for the calendar
             self.data["runs"][plan["id"]] = run
             changed = True
-            if plan.get("skip_next") or today.isoformat() in plan.get("skip_dates", []):
+            parent = self.plan(plan["parent"]) or {}
+            if today.isoformat() in parent.get("postponed", []):
+                self._postpone(plan, run, today)
+            elif plan.get("skip_next") or today.isoformat() in plan.get("skip_dates", []):
                 if plan.get("skip_next"):
                     skipped_next.add(plan["parent"])  # reset once every part has been skipped
                 self._finish(plan, run, SKIPPED, "Skipped by you")

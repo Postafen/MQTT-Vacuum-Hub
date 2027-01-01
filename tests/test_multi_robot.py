@@ -174,3 +174,52 @@ async def test_moved_whole_home_and_a_kitchen_plan_the_next_day(hass, two, freez
     assert runs[f"{whole['id']}@{down.entry_id}"]["rooms"] == ["17"]  # all but the kitchen
     assert runs[f"{whole['id']}@{up.entry_id}"]["rooms"] == []  # the whole home
     assert runs[kitchen["id"]]["rooms"] == ["16"] and runs[kitchen["id"]]["date"] == "2026-12-18"
+
+
+async def test_postpone_a_day_moves_it_for_every_robot(hass, two, freezer, mqtt_mock):
+    sched, down, up, _ = two
+    freezer.move_to("2026-12-16 08:00:00-08:00")  # Wednesday: postpone Thursday ahead of time
+    plan = await sched.async_save_plan(plan_for(down, up, notify={}))
+    await sched.async_postpone_day(plan["id"], THURSDAY, True)
+    cal = {d["date"]: d["items"] for d in sched.snapshot()["calendar"]}
+    assert cal[THURSDAY] == [{"plan": plan["id"], "status": "moved", "detail": "Postponed by you", "by_you": True}]
+    assert cal["2026-12-18"] == [{"plan": plan["id"], "status": "planned", "detail": "Postponed from the day before"}]
+
+    freezer.move_to(f"{THURSDAY} 09:30:00-08:00")
+    await sched._async_tick()
+    await hass.async_block_till_done()
+    assert not [p for t, p in sent(mqtt_mock, DOWN) + sent(mqtt_mock, UP) if t.endswith("clean/set")]
+    parts = [f"{plan['id']}@{down.entry_id}", f"{plan['id']}@{up.entry_id}"]
+    assert all(sched.data["runs"][k]["state"] == "moved" for k in parts)
+    assert all(sched.data["moved"][k] == "2026-12-18" for k in parts)
+
+    freezer.move_to("2026-12-18 09:30:00-08:00")  # Friday: both robots clean
+    await sched._async_tick()
+    await hass.async_block_till_done()
+    assert all(sched.data["runs"][k]["state"] == "running" and sched.data["runs"][k]["date"] == "2026-12-18" for k in parts)
+
+
+async def test_postpone_today_and_undo(hass, two, freezer, mqtt_mock):
+    sched, down, up, _ = two
+    hass.states.async_set("person.one", "home")
+    plan = await sched.async_save_plan(plan_for(down, up, notify={}, presence={"only_when_away": True}))
+    freezer.move_to(f"{THURSDAY} 09:30:00-08:00")
+    await sched._async_tick()
+    parts = [f"{plan['id']}@{down.entry_id}", f"{plan['id']}@{up.entry_id}"]
+    assert all(sched.data["runs"][k]["state"] == "waiting" for k in parts)
+    await sched.async_postpone_day(plan["id"], THURSDAY, True)
+    assert all(sched.data["runs"][k]["state"] == "moved" for k in parts)
+    await sched.async_postpone_day(plan["id"], THURSDAY, False)
+    assert all(sched.data["runs"][k]["state"] == "waiting" for k in parts)  # back, waiting again
+    assert not any(k in sched.data["moved"] for k in parts)
+
+
+async def test_cant_postpone_while_cleaning(hass, two, freezer, mqtt_mock):
+    from custom_components.mqtt_vacuum_hub.valetudo import CommandError
+
+    sched, down, up, _ = two
+    plan = await sched.async_save_plan(plan_for(down, up, notify={}))
+    freezer.move_to(f"{THURSDAY} 09:30:00-08:00")
+    await sched._async_tick()
+    with pytest.raises(CommandError):
+        await sched.async_postpone_day(plan["id"], THURSDAY, True)
